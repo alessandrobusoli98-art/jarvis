@@ -1,0 +1,56 @@
+name: Jarvis
+options:
+  bundleIdPrefix: com.raiseyouraudience
+  developmentLanguage: it
+  deploymentTarget:
+    macOS: "14.0"
+settings:
+  base:
+    DEVELOPMENT_TEAM: 57T4QPB58Z
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGN_IDENTITY: "Developer ID Application"
+    ENABLE_HARDENED_RUNTIME: YES
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.2"
+    CURRENT_PROJECT_VERSION: "2"
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
+targets:
+  Jarvis:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources/Jarvis
+      - path: Shared
+      - path: hooks/approve.py
+        buildPhase: resources
+      - path: build/AppIcon.icns
+        buildPhase: resources
+        optional: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.raiseyouraudience.jarvis
+        INFOPLIST_FILE: Resources/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Resources/Jarvis.entitlements
+    dependencies:
+      - target: JarvisWidget
+  JarvisWidget:
+    type: app-extension
+    platform: macOS
+    sources: [Widget, Shared]
+    info:
+      path: Widget/Info.plist
+      properties:
+        CFBundleDisplayName: Jarvis
+        CFBundleDevelopmentRegion: it
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    entitlements:
+      path: Widget/JarvisWidget.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.application-groups: [57T4QPB58Z.com.raiseyouraudience.jarvis]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.raiseyouraudience.jarvis.widget
