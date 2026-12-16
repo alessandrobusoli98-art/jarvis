@@ -4,6 +4,10 @@ options:
   developmentLanguage: it
   deploymentTarget:
     macOS: "14.0"
+packages:
+  # Freefall (MIT, github.com/walidboulanouar/freefall): mani sullo schermo (clic, testo, accessibilità, Esc×2).
+  Freefall:
+    path: freefall/app
 settings:
   base:
     DEVELOPMENT_TEAM: 57T4QPB58Z
@@ -33,6 +37,10 @@ targets:
         CODE_SIGN_ENTITLEMENTS: Resources/Jarvis.entitlements
     dependencies:
       - target: JarvisWidget
+      - package: Freefall
+        product: FreefallCore
+      - package: Freefall
+        product: FreefallClient
   JarvisWidget:
     type: app-extension
     platform: macOS

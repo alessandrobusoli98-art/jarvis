@@ -10,6 +10,7 @@ enum TextRules {
     }
 
     static func isDeactivation(_ n: String) -> Bool {
+        let n = unifyName(n)
         let words = n.split(separator: " ")
         guard words.count <= 5 else { return false }
         return ["disattivati", "disattivarti", "disattiva jarvis", "spegniti", "spegni jarvis", "chiudi jarvis", "jarvis spegni", "jarvis disattiva", "buonanotte jarvis"]
@@ -48,14 +49,46 @@ enum TextRules {
     static func isJarvisWord(_ w: String) -> Bool {
         ["jarvis", "jarvi", "giarvis", "jervis", "gervis", "jarvas", "garvis", "jarbis", "giarvi"].contains(w)
             || (w.count >= 5 && (w.contains("arvi") || w.contains("ervi")))
+            || shortNames.contains(w) || wakeOnlyShortNames.contains(w)
+    }
+
+    /// "J" (detto "gei"): l'utente lo usa come "Jarvis" dal 2026-12-11. Il riconoscimento italiano lo scrive
+    /// J, Jay, Gei, Jei… Solo forme che in italiano non sono parole comuni, così non scatta nel parlato normale.
+    static let shortNames: Set<String> = ["j", "jay", "jey", "jei", "gei", "gey"]
+    /// Forme ambigue ("gay", "g"), valide solo accanto a "sveglia": da sole sono parole qualsiasi.
+    private static let wakeOnlyShortNames: Set<String> = ["gay", "g"]
+
+    /// Sostituisce "J" e le varianti strette del nome con "jarvis", per le frasi fatte ("spegni J", "J stop").
+    static func unifyName(_ n: String) -> String {
+        n.split(separator: " ").map { isNameCall(String($0)) ? "jarvis" : String($0) }.joined(separator: " ")
     }
 
     /// Vale solo se la frase è il congedo stesso (con al più qualche cortesia): "rimandalo a dopo" resta una richiesta.
     static func isSleepRequest(_ n: String) -> Bool {
+        let n = unifyName(n)
         let courtesy: Set<String> = ["jarvis", "ok", "okay", "grazie", "adesso", "ora", "pure", "bene", "perfetto"]
         let core = n.split(separator: " ").map(String.init).filter { !courtesy.contains($0) }.joined(separator: " ")
         return ["dormi", "vai a dormire", "torna a dormire", "riposo", "a riposo", "torna a riposo", "vai a riposo",
                 "a dopo", "basta cosi", "puoi andare", "va basta"].contains(core)
+    }
+
+    /// "Vai in stand-by", "No Jarvis, standby", "J stand by"…: stesso effetto di ⌥⌘J (a riposo).
+    /// Vale solo se la frase è il comando stesso: "il Mac va in stand-by da solo" resta una richiesta.
+    static func isStandbyRequest(_ n: String) -> Bool {
+        let courtesy: Set<String> = ["jarvis", "no", "ok", "okay", "ehi", "hey", "allora", "dai", "grazie", "adesso",
+                                     "ora", "pure", "bene", "perfetto", "si", "subito", "per", "favore", "piacere"]
+        var words = unifyName(n).split(separator: " ").map(String.init)
+        while let w = words.first, courtesy.contains(w) { words.removeFirst() }
+        while let w = words.last, courtesy.contains(w) { words.removeLast() }
+        // Verbo e preposizione facoltativi davanti: "vai in", "mettiti in", "torna in modalità"…
+        let verbs: Set<String> = ["vai", "va", "mettiti", "metti", "torna", "passa", "entra", "resta", "rimani"]
+        if let w = words.first, verbs.contains(w) { words.removeFirst() }
+        if let w = words.first, ["in", "a", "nel", "nella"].contains(w) { words.removeFirst() }
+        if let w = words.first, ["modalita", "modo"].contains(w) { words.removeFirst() }
+        guard (1...3).contains(words.count) else { return false }
+        // "standby", "stand by", "stand bye", "stend bai", "stanbai", "stand-by" (normalizzato "stand by")…
+        let joined = words.joined()
+        return joined.range(of: #"^st[ae]n[dt]?(by|bye|bai|bay|bi)$"#, options: .regularExpression) != nil
     }
 
     // MARK: interruzione a voce
@@ -68,14 +101,33 @@ enum TextRules {
     /// Una parola di stop, oppure tre parole estranee tra le ultime cinque.
     static func isBargeIn(heard: String, spoken: Set<String>) -> Bool {
         let tail = words(heard).suffix(5)
-        if tail.contains(where: { bargeWords.contains($0) && !spoken.contains($0) }) { return true }
+        if tail.contains(where: { (bargeWords.contains($0) || isNameCall($0)) && !spoken.contains($0) }) { return true }
         return tail.filter { $0.count > 2 && !spoken.contains($0) && !$0.contains(where: \.isNumber) }.count >= 3
+    }
+
+    /// Il nome detto per chiamarlo: varianti strette (isJarvisWord accetta anche "servizio", "osservi"…), più "J".
+    static func isNameCall(_ w: String) -> Bool {
+        ["jarvis", "jarvi", "giarvis", "giarvi", "jervis", "gervis", "jarvas", "garvis", "jarbis", "giarbis"].contains(w)
+            || w.hasPrefix("jarv") || w.hasPrefix("giarv") || shortNames.contains(w)
+    }
+
+    /// Richiamo mentre Jarvis parla: una delle `keywords` ("jarvis", "basta", "fermati") tra le ultime parole sentite
+    /// che Jarvis non sta pronunciando in questo momento (`recentSpoken` = frase in corso e quella prima, dove può
+    /// stare l'eco). Restituisce la parola trovata: basta da sola a fermarlo, senza impronta.
+    static func stopKeyword(heard: String, recentSpoken: Set<String>, keywords: [String]) -> String? {
+        let keys = Set(keywords.map(normalize))
+        let callsName = keys.contains("jarvis") && !recentSpoken.contains(where: isNameCall)
+        for w in words(heard).suffix(4).reversed() {
+            if isNameCall(w) { if callsName { return w } else { continue } }
+            if keys.contains(w) && !recentSpoken.contains(w) { return w }
+        }
+        return nil
     }
 
     /// Toglie dall'inizio della frase l'eco di Jarvis rimasta nella trascrizione.
     static func stripEcho(_ heard: String, spoken: Set<String>) -> String {
         heard.split(separator: " ").drop { token in
-            words(String(token)).allSatisfy { spoken.contains($0) && !bargeWords.contains($0) }
+            words(String(token)).allSatisfy { spoken.contains($0) && !bargeWords.contains($0) && !isNameCall($0) }
         }.joined(separator: " ")
     }
 
@@ -185,7 +237,7 @@ enum TextRules {
     }
 
     static func isStop(_ n: String) -> Bool {
-        ["stop", "basta", "fermati", "silenzio", "zitto", "annulla", "lascia stare", "jarvis stop", "jarvis basta"].contains(n)
+        ["stop", "basta", "fermati", "silenzio", "zitto", "annulla", "lascia stare", "jarvis stop", "jarvis basta"].contains(unifyName(n))
     }
 
     /// Frase detta dopo la risposta a una conferma. Dopo un sì nessuna: l'azione parte e basta, senza
@@ -223,9 +275,11 @@ enum TextRules {
         if isUnfinished(t) { return base * 1.8 }
         let n = normalize(t)
         let count = n.split(separator: " ").count
+        // "Adesso", "No aspetta", "Ok quindi": solo un attacco, il resto deve ancora arrivare (registro 13/12 20:31).
+        if !expectingAnswer && isOpenerOnly(n) { return base * 1.8 }
         if expectingAnswer && count <= 4 && parseYesNo(n) != nil { return min(base, 0.8) }
         if wakeCommand(t) == "" && count <= 4 { return min(base, 1.2) }
-        if count <= 3 && (isStop(n) || isSleepRequest(n) || quickReplies.contains(n)) { return min(base, 1.2) }
+        if count <= 3 && (isStop(n) || isSleepRequest(n) || isStandbyRequest(n) || quickReplies.contains(n)) { return min(base, 1.2) }
         if t.hasSuffix("?") && count >= 3 { return min(base, 2.0) }
         return base
     }
@@ -235,14 +289,70 @@ enum TextRules {
     static func canSpeculate(_ text: String) -> Bool {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let n = normalize(t)
-        guard n.split(separator: " ").count >= 2, !isUnfinished(t) else { return false }
-        if isDeactivation(n) || isSleepRequest(n) || isStop(n) || waivesConfirmation(n) { return false }
+        guard n.split(separator: " ").count >= 2, !isUnfinished(t), !isOpenerOnly(n) else { return false }
+        if isDeactivation(n) || isSleepRequest(n) || isStandbyRequest(n) || isStop(n) || waivesConfirmation(n) { return false }
         if wakeCommand(t, atStart: true) != nil { return false }
         return true
     }
 
     /// La frase finale è la stessa inviata in anticipo (punteggiatura e maiuscole a parte).
     static func sameUtterance(_ a: String, _ b: String) -> Bool { normalize(a) == normalize(b) }
+
+    /// Parole che aprono un discorso senza dire ancora nulla ("adesso", "aspetta", "allora", "senti").
+    private static let openers: Set<String> = [
+        "adesso", "ora", "allora", "aspetta", "aspetti", "ascolta", "ascolti", "senti", "senta", "guarda", "guardi",
+        "dunque", "quindi", "cioe", "ehm", "mmm", "beh", "praticamente", "comunque", "inoltre", "poi", "intanto",
+    ]
+    /// Parole che possono accompagnare un attacco senza aggiungere contenuto ("no aspetta", "ok allora", "Jarvis senti").
+    private static let fillers: Set<String> = [
+        "no", "si", "ok", "okay", "ma", "e", "ed", "pero", "allora", "jarvis", "j", "jay", "gei", "signore", "un", "attimo",
+        "momento", "secondo", "aspetta", "anzi", "invece",
+    ]
+
+    /// Frase breve fatta solo di attacchi e riempitivi: l'utente sta ancora pensando a cosa dire.
+    /// Normalizzata (`normalize`). Le risposte brevi a una domanda di Jarvis non passano di qui (vedi `silenceWait`).
+    static func isOpenerOnly(_ n: String) -> Bool {
+        let words = n.split(separator: " ").map(String.init)
+        guard !words.isEmpty, words.count <= 4 else { return false }
+        return words.contains { openers.contains($0) } && words.allSatisfy { openers.contains($0) || fillers.contains($0) }
+    }
+
+    // MARK: correzioni della trascrizione
+
+    /// Errori ricorrenti del riconoscimento italiano su nomi e termini inglesi dell'utente, visti nel registro.
+    /// Solo sostituzioni senza ambiguità: le parole che possono essere giuste ("cloud", "cuochi") restano,
+    /// e le chiarisce Claude col glossario del prompt (Persona).
+    private static let corrections: [(pattern: String, replacement: String)] = [
+        // "V sud code", "via Sea code", "in via code", "via e scode" (registro 13/12) → VS Code
+        (#"\b(?:v|vi|via|ve|vs)\s*(?:e\s+)?(?:sud|sea|es|esse|s)?\s*s?code\b"#, "VS Code"),
+        // "cloud code", "cload code", "clod code" → Claude Code
+        (#"\b(?:cloud|cload|clod|clode|claud|clau)\s+code\b"#, "Claude Code"),
+        // "Raia", "Raya" → RYA (Raise Your Audience)
+        (#"\b(?:raia|raya|rya)\b"#, "RYA"),
+        // "Rai Radio audience", "Rain Audience" → Raise Your Audience
+        (#"\b(?:(?:raise|rais|rain|reis|reise)\s+(?:(?:your|you|ior|iour|radio)\s+)?|rai\s+(?:your|you|ior|iour|radio)\s+)audience\b"#, "Raise Your Audience"),
+        // "TC io", "T C io", "TCI O", "ti ci io" → TCIO
+        (#"\b(?:t\s*c\s*i\s*o|t\s*c\s+io|ti\s+ci\s+io|tci\s+o)\b"#, "TCIO"),
+        // "Comit", "comitta" → commit
+        (#"\bcomit(?=\b|ta|tare|tato|to)"#, "commit"),
+        // "Highfield", "Ibfield" → Higgsfield
+        (#"\b(?:high|ib|hig|higs|hicks|ix)\s*field\b"#, "Higgsfield"),
+    ]
+
+    /// "cartella … TCO / Ticino io": vale TCIO solo se si parla di una cartella.
+    private static let folderTCIO = #"\b(?:tco|ticino,?\s+io)\b"#
+
+    static func fixTranscript(_ text: String) -> String {
+        guard !text.isEmpty else { return text }
+        var s = text
+        for c in corrections {
+            s = s.replacingOccurrences(of: c.pattern, with: c.replacement, options: [.regularExpression, .caseInsensitive])
+        }
+        if s.range(of: #"\bcartell[ae]\b"#, options: [.regularExpression, .caseInsensitive]) != nil {
+            s = s.replacingOccurrences(of: folderTCIO, with: "TCIO", options: [.regularExpression, .caseInsensitive])
+        }
+        return s
+    }
 
     private static let quickReplies: Set<String> = [
         "si", "no", "ok", "okay", "grazie", "grazie mille", "perfetto", "va bene", "certo", "esatto", "si grazie",

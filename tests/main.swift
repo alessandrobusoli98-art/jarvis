@@ -19,10 +19,54 @@ check(TextRules.isBargeIn(heard: "le prove passano aspetta", spoken: spoken), "p
 check(TextRules.isBargeIn(heard: "l'app installata secondo me questo ragionamento", spoken: spoken), "voce dell'utente")
 check(TextRules.stripEcho("Le prove passano, secondo me no", spoken: spoken) == "secondo me no", "eco tolta")
 
+// Richiami mentre Jarvis parla: bastano il nome, "basta" o "fermati" assenti dalla frase in corso.
+let keys = ["jarvis", "basta", "fermati"]
+let counting = Set(TextRules.words("Intanto continuo a contare: uno, due, tre, quattro, cinque, sei, sette"))
+check(TextRules.stopKeyword(heard: "quattro cinque Jarvis", recentSpoken: counting, keywords: keys) == "jarvis", "nome sopra la voce")
+check(TextRules.stopKeyword(heard: "Jarvis!", recentSpoken: counting, keywords: keys) == "jarvis", "nome da solo")
+check(TextRules.stopKeyword(heard: "J", recentSpoken: counting, keywords: keys) == "j", "J vale come Jarvis")
+check(TextRules.stopKeyword(heard: "quattro cinque J", recentSpoken: counting, keywords: keys) == "j", "J sopra la voce (registro 17:11:35)")
+check(TextRules.stopKeyword(heard: "Jay!", recentSpoken: counting, keywords: keys) == "jay", "J trascritto Jay")
+check(TextRules.stopKeyword(heard: "Gei", recentSpoken: counting, keywords: keys) == "gei", "J trascritto Gei")
+check(TextRules.stopKeyword(heard: "J", recentSpoken: counting, keywords: ["basta"]) == nil, "J tolto con il nome")
+check(TextRules.stopKeyword(heard: "gay pride", recentSpoken: counting, keywords: keys) == nil, "gay non è un richiamo")
+check(TextRules.stopKeyword(heard: "già gelato gestione", recentSpoken: counting, keywords: keys) == nil, "parole con g- non sono J")
+// "J" come secondo nome: risveglio, frasi fatte, interruzione
+check(TextRules.wakeCommand("Sveglia J") == "", "sveglia J")
+check(TextRules.wakeCommand("Sveglia J, apri Safari") == "apri Safari", "sveglia J con richiesta")
+check(TextRules.wakeCommand("sveglia Jay apri Safari") == "apri Safari", "sveglia Jay")
+check(TextRules.wakeCommand("Sveglia gei") == "", "sveglia gei")
+check(TextRules.wakeCommand("sveglia gay") == "", "sveglia gay (solo accanto a sveglia)")
+check(TextRules.wakeCommand("J sveglia", atStart: true) == "", "J sveglia in testa")
+check(TextRules.wakeCommand("ho messo la sveglia alle sette", atStart: false) == nil, "sveglia senza nome")
+check(TextRules.wakeCommand("compra il gelato per la sveglia", atStart: true) == nil, "sveglia a metà frase")
+check(TextRules.isStop("j stop") && TextRules.isStop("jay basta"), "J stop")
+check(TextRules.isDeactivation("spegni j") && TextRules.isDeactivation("buonanotte gei"), "spegni J")
+check(TextRules.isSleepRequest("j dormi") && TextRules.isSleepRequest("grazie jay a riposo"), "J dormi")
+check(!TextRules.isDeactivation("spegni la luce"), "spegni senza nome")
+check(TextRules.isBargeIn(heard: "uno due J", spoken: counting), "J interrompe anche senza parole di stop in lista")
+check(!TextRules.isBargeIn(heard: "uno due tre", spoken: counting), "eco senza J")
+check(TextRules.stripEcho("uno due J apri Safari", spoken: counting) == "J apri Safari", "J resta dopo l'eco")
+check(TextRules.unifyName("ok jay dormi") == "ok jarvis dormi" && TextRules.unifyName("gay pride") == "gay pride", "nome unificato")
+
+check(TextRules.stopKeyword(heard: "Giarvis", recentSpoken: counting, keywords: keys) == "giarvis", "variante del nome")
+check(TextRules.stopKeyword(heard: "basta così", recentSpoken: counting, keywords: keys) == "basta", "basta")
+check(TextRules.stopKeyword(heard: "Fermati!", recentSpoken: counting, keywords: keys) == "fermati", "fermati")
+check(TextRules.stopKeyword(heard: "sette otto nove", recentSpoken: counting, keywords: keys) == nil, "eco del conteggio")
+check(TextRules.stopKeyword(heard: "il servizio clienti", recentSpoken: counting, keywords: keys) == nil, "servizio non è il nome")
+let saysStop = Set(TextRules.words("Può dire \"basta\", \"fermati\" o semplicemente fare una nuova domanda"))
+check(TextRules.stopKeyword(heard: "può dire basta fermati", recentSpoken: saysStop, keywords: keys) == nil, "eco di basta e fermati")
+check(TextRules.stopKeyword(heard: "può dire basta Jarvis", recentSpoken: saysStop, keywords: keys) == "jarvis", "nome mentre dice basta")
+let saysName = Set(TextRules.words("Sono Jarvis, il suo assistente."))
+check(TextRules.stopKeyword(heard: "sono Jarvis", recentSpoken: saysName, keywords: keys) == nil, "eco del proprio nome")
+check(TextRules.stopKeyword(heard: "Jarvis", recentSpoken: counting, keywords: ["basta"]) == nil, "nome tolto dalla lista")
+check(TextRules.stopKeyword(heard: "uno due tre quattro cinque basta", recentSpoken: [], keywords: keys) == "basta", "solo le ultime parole")
+check(TextRules.stopKeyword(heard: "basta uno due tre quattro cinque", recentSpoken: [], keywords: keys) == nil, "richiamo vecchio ignorato")
+
 // Trascrizione che riparte dopo una pausa
-check(TextRules.isRestart(previous: "facciamo così apri il sito di Esempio", current: "e poi controlla",
+check(TextRules.isRestart(previous: "facciamo così apri il sito del ristorante", current: "e poi controlla",
                           previousStart: 0.2, currentStart: 4.1), "ripartenza con salto di tempo")
-check(TextRules.isRestart(previous: "facciamo così apri il sito di Esempio e controlla la home", current: "poi scrivi",
+check(TextRules.isRestart(previous: "facciamo così apri il sito del ristorante e controlla la home", current: "poi scrivi",
                           previousStart: 0, currentStart: 0), "ripartenza senza tempi: testo molto più corto")
 check(!TextRules.isRestart(previous: "facciamo così apri", current: "facciamo così apri il sito",
                            previousStart: 0.2, currentStart: 0.2), "trascrizione che si allunga")
@@ -32,7 +76,7 @@ check(!TextRules.isRestart(previous: "fatti così", current: "facciamo così",
 // Compiti nella risposta del coordinatore
 let answer = """
 Ricevuto, Signore: due compiti. Avvio gli agenti.
-<task titolo="Analisi SEO Esempio">
+<task titolo="Analisi SEO del sito">
 Analizza il sito.
 Consegna un rapporto.
 </task>
@@ -41,7 +85,7 @@ Consegna un rapporto.
 <annulla>t3, t4</annulla>
 """
 let parsed = TextRules.parseTasks(answer)
-check(parsed.tasks == [.init(title: "Analisi SEO Esempio", brief: "Analizza il sito.\nConsegna un rapporto."),
+check(parsed.tasks == [.init(title: "Analisi SEO del sito", brief: "Analizza il sito.\nConsegna un rapporto."),
                        .init(title: "Bozza mail", brief: "Prepara la bozza."),
                        .init(title: "Iscrizione Scala", brief: "Crea l'account.", usesScreen: true)], "compiti letti")
 check(parsed.cancel == ["t3", "t4"], "annullamenti letti")
@@ -56,7 +100,7 @@ check(spokenOut == "Ricevuto, Signore.  Avvio  gli agenti. a < b", "blocchi tolt
 
 // Fine del parlato: pausa lunga per il parlato libero, corta solo per le frasi chiaramente finite
 let base = 3.5
-check(TextRules.silenceWait(for: "Apri il sito di Esempio e poi controlla la home", base: base, expectingAnswer: false) == base, "parlato libero: pausa piena")
+check(TextRules.silenceWait(for: "Apri il sito del ristorante e poi controlla la home", base: base, expectingAnswer: false) == base, "parlato libero: pausa piena")
 check(TextRules.silenceWait(for: "Facciamo così", base: base, expectingAnswer: false) == base, "frase breve aperta: pausa piena")
 check(TextRules.silenceWait(for: "Apri il sito e", base: base, expectingAnswer: false) == base * 1.8, "frase a metà: pausa lunga")
 check(TextRules.silenceWait(for: "Allora, perché", base: base, expectingAnswer: false) == base * 1.8, "parola sospesa accentata")
@@ -85,6 +129,150 @@ check(!TextRules.sameUtterance("Mi mancava parlare con te", "Mi mancava parlare 
 
 check(TextRules.approvalAck(allowed: true).isEmpty, "consenso: dopo il sì nessuna frase")
 check(TextRules.approvalAck(allowed: false) == "Annullato.", "consenso: dopo il no resta Annullato")
+
+// Cronologia degli agenti: mai password, codici o chiavi nel pannello
+func hidden(_ s: String, _ secret: String, _ name: String) {
+    let out = Redact.clean(s)
+    check(!out.contains(secret) && out.contains(Redact.mask), "segreto nascosto: \(name) → \(out)")
+}
+hidden("curl -H 'Authorization: Bearer abcDEF123456789xyz' https://api.x.it", "abcDEF123456789xyz", "bearer")
+hidden("export GR_KEY=k9f8s7d6f5g4h3j2", "k9f8s7d6f5g4h3j2", "variabile _KEY")
+hidden("mysql --password=Segreta!2026 -u root", "Segreta!2026", "--password=")
+hidden("login --token ghx77ab12cd34", "ghx77ab12cd34", "--token spazio")
+hidden(#"{"password": "Cavallo.Batteria9"}"#, "Cavallo.Batteria9", "json password")
+hidden("git clone https://ale:pw12345@github.com/x/y.git", "pw12345", "credenziali nell'URL")
+hidden("echo 'mia-pass' | sudo -S rm -rf /tmp/x", "mia-pass", "sudo -S")
+hidden("chiave sk-ant-api03-AbCdEfGhIjKlMnOp", "AbCdEfGhIjKlMnOp", "chiave Anthropic")
+hidden("token ghp_1234567890abcdefABCDEF", "ghp_1234567890abcdefABCDEF", "token GitHub")
+hidden("il codice di verifica 482913 è arrivato", "482913", "codice di verifica")
+hidden("OTP: 771204", "771204", "OTP")
+hidden("carta 4111 1111 1111 1111 scade", "4111 1111 1111 1111", "numero di carta")
+hidden("valore a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8", "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8", "stringa opaca")
+hidden("Eseguo: TWILIO_AUTH_TOKEN=abcd1234 node invia.js", "abcd1234", "AUTH_TOKEN")
+check(Redact.clean("Leggo …/Sources/Jarvis/Agents.swift") == "Leggo …/Sources/Jarvis/Agents.swift", "percorso intatto")
+check(Redact.clean("Cerco sul web: orari farmacie Milano 2026") == "Cerco sul web: orari farmacie Milano 2026", "ricerca intatta")
+check(Redact.clean("Telefono 02 1234 5678") == "Telefono 02 1234 5678", "telefono intatto")
+check(StepText.tool("Bash", ["command": "ls -la", "description": "Elenco i file"]) == "Eseguo: Elenco i file", "Bash con descrizione")
+check(!StepText.tool("Bash", ["command": "security find-generic-password -w -s x; export API_KEY=zz99yy88xx"]).contains("zz99yy88xx"), "Bash senza descrizione, chiave nascosta")
+check(StepText.tool("Read", ["file_path": "/Users/a/Developer/jarvis/Sources/Jarvis/Agents.swift"]) == "Leggo …/Jarvis/Agents.swift", "Read")
+check(StepText.tool("WebFetch", ["url": "https://www.example.com/pagina?q=1"]) == "Leggo la pagina www.example.com", "WebFetch")
+check(StepText.tool("mcp__claude_ai_Gmail__search_threads", [:]) == "Gmail: search threads", "connettore")
+check(StepText.tool("Agent", ["description": "Analisi prezzi"]) == "Avvio un sottoagente: Analisi prezzi", "sottoagente")
+check(StepText.excerpt("riga uno\n\nriga due") == "riga uno · riga due", "testo su una riga")
+check(StepText.excerpt(String(repeating: "a ", count: 300)).count == 240, "testo accorciato")
+
+// Stand-by a voce (come ⌥⌘J)
+for f in ["Vai in stand-by", "No, Jarvis, vai in standby", "standby", "Stand by", "J stand by", "Jay, vai in stand by",
+          "Gei standby", "Jarvis stand bye", "ok jarvis mettiti in standby", "vai in modalità stand-by", "standby grazie",
+          "torna in stand by", "No Jarvis vai in stanbai"] {
+    check(TextRules.isStandbyRequest(TextRules.normalize(f)), "stand-by: \(f)")
+}
+for f in ["Il mio Mac va in stand-by da solo", "Come metto il Mac in standby", "Perché il televisore resta in stand by?",
+          "standby del monitor", "stand", "vai in", "Jarvis", "No"] {
+    check(!TextRules.isStandbyRequest(TextRules.normalize(f)), "non stand-by: \(f)")
+}
+check(!TextRules.canSpeculate("No Jarvis, vai in standby"), "anticipo: stand-by gestito dall'app")
+check(!TextRules.isSleepRequest("vai in standby") && !TextRules.isDeactivation("vai in standby"), "stand-by separato da riposo e spegnimento")
+
+// Fine frase: un attacco da solo non chiude la frase (registro 13/12 20:31 "Adesso", 20:32 "No aspetta")
+for f in ["Adesso", "No aspetta", "Ok, allora", "Jarvis, senti", "Allora ascolta", "Aspetta un attimo", "Guarda"] {
+    check(TextRules.silenceWait(for: f, base: base, expectingAnswer: false) == base * 1.8, "attacco: \(f)")
+    check(!TextRules.canSpeculate(f), "attacco senza anticipo: \(f)")
+}
+for f in ["Fallo adesso", "Guarda tutto", "Tutto a posto", "Lo schiaccianoci", "Spettacolo", "Sì, anche quella per favore"] {
+    check(TextRules.silenceWait(for: f, base: base, expectingAnswer: false) == base, "non attacco: \(f)")
+}
+check(TextRules.silenceWait(for: "No aspetta", base: base, expectingAnswer: true) == 0.8, "no aspetta a una domanda: risposta")
+
+// Correzioni della trascrizione (errori veri del registro)
+let fixes: [(String, String)] = [
+    ("Apri il progetto, sono anatomia umana 3D in V sud code", "Apri il progetto, sono anatomia umana 3D in VS Code"),
+    ("perché spostiamo il lavoro in via Sea code", "perché spostiamo il lavoro in VS Code"),
+    ("nella barra di testo in via code della finestra", "nella barra di testo in VS Code della finestra"),
+    ("Apri il progetto anatomia 3D in via e scode", "Apri il progetto anatomia 3D in VS Code"),
+    ("Apri cloud code nel terminale", "Apri Claude Code nel terminale"),
+    ("Apri il piano social di Raia", "Apri il piano social di RYA"),
+    ("Aggiorna il sito di Rai Radio audience", "Aggiorna il sito di Raise Your Audience"),
+    ("Aggiorna il sito di Rain Audience", "Aggiorna il sito di Raise Your Audience"),
+    ("mi apri gli appunti nella cartella TC io sul desktop", "mi apri gli appunti nella cartella TCIO sul desktop"),
+    ("sulla scrivania c'è una cartella che si chiama TCO", "sulla scrivania c'è una cartella che si chiama TCIO"),
+    ("Aprimi gli appunti nella cartella Ticino, io sulla scrivania", "Aprimi gli appunti nella cartella TCIO sulla scrivania"),
+    ("Esegui il Comit", "Esegui il commit"),
+    ("Usa Highfield per generare il video", "Usa Higgsfield per generare il video"),
+]
+for (heard, want) in fixes { check(TextRules.fixTranscript(heard) == want, "correzione: \(heard) → \(TextRules.fixTranscript(heard))") }
+// Frasi da lasciare intatte
+for f in ["Salvalo in cloud", "I cuochi del ristorante", "Il comitato si riunisce", "La comitiva arriva", "Guarda la Rai stasera",
+          "Il TCO del progetto", "Vi codifico il file", "Le code in autostrada", "Via Torino 5", "Domani vado in Ticino"] {
+    check(TextRules.fixTranscript(f) == f, "intatta: \(f) → \(TextRules.fixTranscript(f))")
+}
+
+// Comandi istantanei (Istantanei.swift): solo frasi esatte, il resto va a Claude.
+typealias Az = Istantanei.Azione
+let istantanei: [(String, Bool, Az?)] = [
+    ("Scorri giù", false, .scorri(giu: true, tacche: 3)),
+    ("scorri verso l'alto", false, .scorri(giu: false, tacche: 3)),
+    ("Jarvis, scorri giù un po'", false, .scorri(giu: true, tacche: 1)),
+    ("scorri giù di cinque", false, .scorri(giu: true, tacche: 5)),
+    ("scendi tanto", false, .scorri(giu: true, tacche: 8)),
+    ("pagina giù", false, .scorriPagine(giu: true, pagine: 1)),
+    ("scorri giù di due pagine", false, .scorriPagine(giu: true, pagine: 2)),
+    ("ancora", false, .ripeti(meta: false)),
+    ("ancora un po'", false, .ripeti(meta: true)),
+    ("nuova scheda", true, .tasti("cmd+t")),
+    ("nuova scheda", false, nil),
+    ("scheda successiva", false, .tasti("control+tab")),
+    ("torna indietro", true, .tasti("cmd+left")),
+    ("ricarica la pagina", true, .tasti("cmd+r")),
+    ("ingrandisci", false, .tasti("cmd++")),
+    ("premi invio", false, .tasti("return")),
+    ("Invio.", false, .tasti("return")),
+    ("premi comando ti", false, .tasti("cmd+t")),
+    ("premi comando più maiuscolo più z", false, .tasti("cmd+shift+z")),
+    ("premi freccia giù", false, .tasti("down")),
+    ("clicca", false, .clic(doppio: false, destro: false)),
+    ("doppio clic", false, .clic(doppio: true, destro: false)),
+    ("clic destro", false, .clic(doppio: false, destro: true)),
+    ("Digita Buongiorno a tutti.", false, .digita("Buongiorno a tutti")),
+    ("apri Safari", false, .apri("safari")),
+    ("apri la cartella download", false, .apri("~/Downloads")),
+    ("apri il Finder", false, .apri("finder")),
+    // Compiti, non comandi istantanei
+    ("apri la mail di Anna", false, nil),
+    ("apri la mail", false, nil),
+    ("apri Safari e cerca il meteo", false, nil),
+    ("scrivi una mail ad Anna", false, nil),
+    ("scorri giù e clicca sul secondo risultato", false, nil),
+    ("premi il pulsante invia", false, nil),
+    ("avanti", true, nil),
+    ("vai avanti con il lavoro", true, nil),
+    ("indietro", false, nil),
+    ("cosa c'è sullo schermo", false, nil),
+]
+for (frase, browser, atteso) in istantanei {
+    let r = Istantanei.riconosci(frase, browser: browser)
+    check(r == atteso, "istantaneo «\(frase)» (browser: \(browser)) → \(String(describing: r)), atteso \(String(describing: atteso))")
+}
+
+// Sicurezza dello schermo (SicurezzaSchermo.swift)
+check(SicurezzaSchermo.premere(nome: "Invia", dialogo: nil, app: "Mail") != nil, "pulsante Invia")
+check(SicurezzaSchermo.premere(nome: "Send", dialogo: nil, app: nil) != nil, "pulsante Send")
+check(SicurezzaSchermo.premere(nome: "Sposta nel Cestino", dialogo: nil, app: "Finder") != nil, "cestino")
+check(SicurezzaSchermo.premere(nome: "Procedi al pagamento", dialogo: nil, app: "Safari") != nil, "pagamento")
+check(SicurezzaSchermo.premere(nome: "Annulla abbonamento", dialogo: nil, app: nil)?.contains("disdire") == true, "disdetta")
+check(SicurezzaSchermo.premere(nome: "Rispondi", dialogo: nil, app: "Mail") == nil, "rispondi apre solo l'editor")
+check(SicurezzaSchermo.premere(nome: "Posta in arrivo", dialogo: nil, app: "Mail") == nil, "posta non è post")
+check(SicurezzaSchermo.premere(nome: "Annulla", dialogo: nil, app: nil) == nil, "annulla")
+check(SicurezzaSchermo.premere(nome: "OK", dialogo: "Vuoi eliminare il file definitivamente?", app: nil) != nil, "OK in dialogo di eliminazione")
+check(SicurezzaSchermo.premere(nome: "Annulla", dialogo: "Vuoi eliminare il file definitivamente?", app: nil) == nil, "Annulla nel dialogo")
+check(SicurezzaSchermo.premere(nome: "Salva", dialogo: nil, app: nil) == nil, "salva")
+check(SicurezzaSchermo.combinazione(["cmd", "delete"]) != nil, "cmd+delete")
+check(SicurezzaSchermo.combinazione(["cmd", "return"]) != nil, "cmd+invio")
+check(SicurezzaSchermo.combinazione(["cmd", "t"]) == nil, "cmd+t")
+check(SicurezzaSchermo.scrivere(testo: "segreto", campoPassword: true, areaDiTesto: false, nomeCampo: "Password", app: nil) != nil, "password")
+check(SicurezzaSchermo.scrivere(testo: "ciao\na tutti", campoPassword: false, areaDiTesto: false, nomeCampo: "", app: nil) != nil, "a capo in un campo")
+check(SicurezzaSchermo.scrivere(testo: "ciao\na tutti", campoPassword: false, areaDiTesto: true, nomeCampo: "", app: nil) == nil, "a capo in un'area di testo")
+check(SicurezzaSchermo.scrivere(testo: "ciao", campoPassword: false, areaDiTesto: false, nomeCampo: "Cerca", app: nil) == nil, "testo normale")
 
 if failed > 0 { exit(1) }
 print("Swift: tutte le prove superate")

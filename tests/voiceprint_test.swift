@@ -72,6 +72,20 @@ for (name, s, owner) in [("utente da sola", Array(alice2.prefix(48_000)), true),
     print(String(format: " %.2f ", sc), terminator: "")
     check(owner ? sc >= threshold : sc < threshold, name)
 }
+// Controllo periodico sull'audio mentre Jarvis parla: guarda solo gli ultimi 1,6 s.
+func scoreRecent(_ samples: [Float]) -> Float {
+    feed(vp, [Float](repeating: 0, count: 16_000 * 4)); feed(vp, samples)
+    return vp.score(seconds: 1.6) ?? -1
+}
+for (name, s, owner) in [("audio: 'Jarvis' di 0,6 s alla fine dell'eco", Array(jarvis.prefix(32_000)) + Array(alice2[8_000..<17_600]), true),
+                         ("audio: utente sopra Jarvis (eco a metà volume)", mix(alice2, jarvis, gain: 0.5), true),
+                         ("audio: utente sopra eco ridotta dalla cancellazione", mix(alice2, jarvis, gain: 0.05), true),
+                         ("audio: solo la voce di Jarvis", jarvis, false),
+                         ("audio: altra voce sopra Jarvis", mix(reed, jarvis, gain: 1.0), false)] {
+    let sc = scoreRecent(s)
+    print(String(format: "   %.2f ", sc), terminator: "")
+    check(owner ? sc >= threshold : sc < threshold, name)
+}
 check(VoicePrint.isEnrollCommand(TextRules.normalize("Jarvis, registra la mia voce")), "comando registra")
 check(VoicePrint.isEnrollCommand(TextRules.normalize("impara la mia firma vocale")), "comando impara")
 check(!VoicePrint.isEnrollCommand(TextRules.normalize("apri le note vocali")), "frase qualunque")

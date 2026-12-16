@@ -91,6 +91,8 @@ struct AgentState: Identifiable, Codable, Equatable {
     var folder: String = ""
     var sessionId: String?
     var report: AgentReport?
+    /// Cronologia dei passaggi (strumenti, testo intermedio, sottoagenti). Facoltativa per leggere i resoconti vecchi.
+    var steps: [AgentStep]?
 }
 
 /// Un giro di lavoro: i compiti dettati da un resoconto all'altro.
@@ -106,8 +108,27 @@ struct BatchReport: Codable {
         let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd_HH-mm-ss"
         let url = JarvisConfig.reportsDir.appendingPathComponent("resoconto_\(f.string(from: r.endedAt)).json")
         let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted, .sortedKeys]; enc.dateEncodingStrategy = .iso8601
-        guard let data = try? enc.encode(r), (try? data.write(to: url)) != nil else { return nil }
+        guard let data = try? enc.encode(r), (try? data.write(to: url, options: .atomic)) != nil else { return nil }
+        prune()
         return url
+    }
+
+    /// Resoconti tenuti: gli ultimi 90 giorni, al massimo 200. Ognuno contiene istruzioni e cronologia dei passaggi.
+    static let keepDays = 90
+    static let keepCount = 200
+
+    /// Toglie i resoconti oltre il limite (i nomi resoconto_AAAA-MM-GG_… si ordinano per data).
+    static func prune(in dir: URL = JarvisConfig.reportsDir, now: Date = Date()) {
+        let fm = FileManager.default
+        let files = ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.lastPathComponent.hasPrefix("resoconto_") && $0.pathExtension == "json" }
+            .sorted { $0.lastPathComponent > $1.lastPathComponent }
+        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; f.locale = Locale(identifier: "en_US_POSIX")
+        let cutoff = now.addingTimeInterval(-Double(keepDays) * 86400)
+        for (i, url) in files.enumerated() {
+            let day = f.date(from: String(url.lastPathComponent.dropFirst("resoconto_".count).prefix(10)))
+            if i >= keepCount || (day.map { $0 < cutoff } ?? false) { try? fm.removeItem(at: url) }
+        }
     }
 
     static func latest() -> BatchReport? {
@@ -125,7 +146,7 @@ struct BatchReport: Codable {
 final class AgentRun {
     enum Event {
         case session(String)
-        case activity(String)
+        case step(AgentStep.Kind, String)
         case subagents(active: Int, total: Int)
         case finished(structured: [String: Any]?, text: String, isError: Bool)
         case exited(Int32)
@@ -135,6 +156,10 @@ final class AgentRun {
     private let process = Process()
     private var buffer = Data()
     private var openSubagents: Set<String> = []
+    private var subagentNames: [String: String] = [:]
+    /// Sottoagenti in background: il loro tool_result arriva subito, la fine con task_notification.
+    private var backgrounded: Set<String> = []
+    private var lastProgress: [String: String] = [:]
     private var totalSubagents = 0
     private var gotResult = false
 
@@ -150,9 +175,14 @@ final class AgentRun {
         process.standardInput = inPipe
         process.standardOutput = outPipe
         process.standardError = errPipe
+        let exit = ExitAfterOutput { [weak self] code in self?.onEvent?(.exited(code)) }
         outPipe.fileHandleForReading.readabilityHandler = { [weak self] h in
             let d = h.availableData
-            if d.isEmpty { h.readabilityHandler = nil; return }
+            if d.isEmpty {
+                h.readabilityHandler = nil
+                DispatchQueue.main.async { exit.outputDidClose() }
+                return
+            }
             DispatchQueue.main.async { self?.consume(d) }
         }
         errPipe.fileHandleForReading.readabilityHandler = { h in
@@ -160,8 +190,9 @@ final class AgentRun {
             if d.isEmpty { h.readabilityHandler = nil; return }
             if let s = String(data: d, encoding: .utf8) { Log.write("agente \(label) stderr: \(s.trimmingCharacters(in: .whitespacesAndNewlines).prefix(300))") }
         }
-        process.terminationHandler = { [weak self] p in
-            DispatchQueue.main.async { self?.onEvent?(.exited(p.terminationStatus)) }
+        process.terminationHandler = { p in
+            let code = p.terminationStatus
+            DispatchQueue.main.async { exit.processDidExit(code) }
         }
         try process.run()
         try? inPipe.fileHandleForWriting.write(contentsOf: Data(prompt.utf8))
@@ -183,26 +214,71 @@ final class AgentRun {
     }
 
     private func handle(_ obj: [String: Any]) {
-        let topLevel = obj["parent_tool_use_id"] == nil || obj["parent_tool_use_id"] is NSNull
+        let parent = obj["parent_tool_use_id"] as? String
+        let topLevel = parent == nil
         let content = (obj["message"] as? [String: Any])?["content"] as? [[String: Any]] ?? []
         switch obj["type"] as? String {
         case "system":
-            if obj["subtype"] as? String == "init", let sid = obj["session_id"] as? String { onEvent?(.session(sid)) }
-        case "assistant" where topLevel:
-            for block in content where block["type"] as? String == "tool_use" {
-                let name = block["name"] as? String ?? ""
-                if name == "Agent" || name == "Task", let id = block["id"] as? String {
-                    openSubagents.insert(id)
-                    totalSubagents += 1
-                    onEvent?(.subagents(active: openSubagents.count, total: totalSubagents))
-                } else {
-                    onEvent?(.activity(AppController.describeTool(name)))
+            let tid = obj["tool_use_id"] as? String ?? ""
+            switch obj["subtype"] as? String {
+            case "init":
+                if let sid = obj["session_id"] as? String { onEvent?(.session(sid)) }
+            case "task_started" where openSubagents.contains(tid):
+                if obj["is_backgrounded"] as? Bool == true { backgrounded.insert(tid) }
+            case "task_progress" where openSubagents.contains(tid):
+                let d = StepText.excerpt(obj["description"] as? String ?? "", max: 160)
+                if !d.isEmpty, lastProgress[tid] != d {
+                    lastProgress[tid] = d
+                    onEvent?(.step(.subagent, "↳ \(subagentNames[tid] ?? "sottoagente"): \(d)"))
                 }
+            case "task_notification":
+                if openSubagents.remove(tid) != nil {
+                    let st = obj["status"] as? String ?? ""
+                    let ok = st.isEmpty || st == "completed"
+                    onEvent?(.step(ok ? .subagent : .error, "Sottoagente concluso: \(subagentNames[tid] ?? "")" + (ok ? "" : " (\(st))")))
+                    onEvent?(.subagents(active: openSubagents.count, total: totalSubagents))
+                }
+            default: break
+            }
+        case "assistant" where topLevel:
+            for block in content {
+                switch block["type"] as? String {
+                case "tool_use":
+                    let name = block["name"] as? String ?? ""
+                    let input = block["input"] as? [String: Any] ?? [:]
+                    if name == "Agent" || name == "Task", let id = block["id"] as? String {
+                        openSubagents.insert(id)
+                        totalSubagents += 1
+                        let d = StepText.excerpt(input["description"] as? String ?? "", max: 80)
+                        subagentNames[id] = d.isEmpty ? "sottoagente \(totalSubagents)" : d
+                        onEvent?(.step(.subagent, StepText.tool(name, input)))
+                        onEvent?(.subagents(active: openSubagents.count, total: totalSubagents))
+                    } else {
+                        onEvent?(.step(.tool, StepText.tool(name, input)))
+                    }
+                case "text":
+                    let t = StepText.excerpt(block["text"] as? String ?? "")
+                    if !t.isEmpty { onEvent?(.step(.text, t)) }
+                default: break
+                }
+            }
+        case "assistant":
+            // Lavoro di un sottoagente: si segnano solo gli strumenti, col nome del sottoagente.
+            let who = parent.flatMap { subagentNames[$0] } ?? "sottoagente"
+            for block in content where block["type"] as? String == "tool_use" {
+                let input = block["input"] as? [String: Any] ?? [:]
+                onEvent?(.step(.subagent, "↳ \(who): " + StepText.tool(block["name"] as? String ?? "", input)))
             }
         case "user" where topLevel:
             for block in content where block["type"] as? String == "tool_result" {
-                if let id = block["tool_use_id"] as? String, openSubagents.remove(id) != nil {
+                if let id = block["tool_use_id"] as? String, backgrounded.contains(id) {
+                    backgrounded.remove(id)
+                    onEvent?(.step(.subagent, "Sottoagente in background: \(subagentNames[id] ?? "")"))
+                } else if let id = block["tool_use_id"] as? String, openSubagents.remove(id) != nil {
+                    onEvent?(.step(.subagent, "Sottoagente concluso: \(subagentNames[id] ?? "")"))
                     onEvent?(.subagents(active: openSubagents.count, total: totalSubagents))
+                } else if block["is_error"] as? Bool == true {
+                    onEvent?(.step(.error, "Lo strumento ha restituito un errore"))
                 }
             }
         case "result":
@@ -260,6 +336,19 @@ final class AgentManager: ObservableObject {
 
     func agent(_ id: String) -> AgentState? { agents.first { $0.id == id } }
 
+    /// Compito concluso i cui risultati sono ora sotto la verifica finale.
+    func isUnderVerification(_ id: String) -> Bool { isVerifying && verifyingIds.contains(id) }
+
+    private var stepCounter = 0
+
+    private func addStep(_ i: Int, _ kind: AgentStep.Kind, _ text: String) {
+        stepCounter += 1
+        var steps = agents[i].steps ?? []
+        steps.append(AgentStep(id: stepCounter, at: Date(), kind: kind, text: text))
+        if steps.count > AgentStep.limit { steps.removeFirst(steps.count - AgentStep.limit) }
+        agents[i].steps = steps
+    }
+
     // MARK: comandi
 
     @discardableResult
@@ -277,6 +366,8 @@ final class AgentManager: ObservableObject {
             a.autoApprove = autoApprove
             a.usesScreen = t.usesScreen
             a.folder = folder
+            stepCounter += 1
+            a.steps = [AgentStep(id: stepCounter, at: Date(), kind: .status, text: "In coda")]
             agents.append(a)
             added.append(a)
             Log.write("compito \(id) «\(t.title)»: \(t.brief.replacingOccurrences(of: "\n", with: " ").prefix(300))")
@@ -366,6 +457,8 @@ final class AgentManager: ObservableObject {
             "--permission-prompts", "none",
             "--disable-slash-commands",
         ]
+        // Lo schermo è uno solo: solo l'agente con schermo="sì" riceve gli strumenti per vederlo e usarlo.
+        if a.usesScreen && !a.isVerifier { args += ["--mcp-config", ClaudeBridge.mcpConfig(port: port, token: token, agentId: a.id)] }
         if !config.agentModel.isEmpty { args += ["--model", config.agentModel] }
         if !config.agentEffort.isEmpty { args += ["--effort", config.agentEffort] }
         var env = ClaudeBridge.environment(port: port, token: token)
@@ -380,7 +473,7 @@ final class AgentManager: ObservableObject {
             \(a.brief)
 
             Cartella per i file che produci: \(a.folder)
-            \(a.usesScreen ? "Hai lo schermo, il mouse e il browser solo per te: nessun altro agente li usa mentre lavori." : "Non usare il controllo dello schermo né i clic nel browser: lavora con file, comandi, ricerche e connettori. Se il compito li richiede, segnalalo nel resoconto.")
+            \(a.usesScreen ? "Hai lo schermo, il mouse e il browser solo per te: nessun altro agente li usa mentre lavori. Per vederlo e agire usa gli strumenti mcp__jarvis__guarda e mcp__jarvis__agisci, ma solo per ciò che non si fa con connettori, comandi o file." : "Non usare il controllo dello schermo né i clic nel browser: lavora con file, comandi, ricerche e connettori. Se il compito li richiede, segnalalo nel resoconto.")
             """
         do {
             try run.start(prompt: prompt, label: a.id)
@@ -394,6 +487,7 @@ final class AgentManager: ObservableObject {
         agents[i].status = .running
         agents[i].startedAt = Date()
         agents[i].activity = a.isVerifier ? "Verifico" : "Avvio"
+        addStep(i, .status, a.isVerifier ? "Verifica avviata" : "Al lavoro")
         Log.write("agente \(a.id) avviato")
         let limit = max(1, config.agentTimeoutMinutes) * 60
         timers[id] = Timer.scheduledTimer(withTimeInterval: limit, repeats: false) { [weak self] _ in
@@ -408,7 +502,9 @@ final class AgentManager: ObservableObject {
         guard let i = agents.firstIndex(where: { $0.id == id }), agents[i].status == .running else { return }
         switch ev {
         case .session(let sid): agents[i].sessionId = sid
-        case .activity(let a): agents[i].activity = a
+        case .step(let kind, let text):
+            addStep(i, kind, text)
+            if kind != .error && !text.hasPrefix("Sottoagente concluso") { agents[i].activity = text }
         case .subagents(let active, let total):
             agents[i].subagentsActive = active
             agents[i].subagentsTotal = total
@@ -437,6 +533,14 @@ final class AgentManager: ObservableObject {
         agents[i].subagentsActive = 0
         agents[i].activity = ""
         agents[i].report = report ?? agents[i].report
+        let label: String
+        switch status {
+        case .done: label = "Finito" + ((report?.esito).map { " (\($0))" } ?? "")
+        case .failed: label = "Errore: " + StepText.excerpt(report?.sintesi ?? "", max: 160)
+        case .cancelled: label = "Annullato"
+        default: label = status.rawValue
+        }
+        addStep(i, status == .failed ? .error : .status, label)
         // Cartella rimasta vuota: niente da conservare.
         let folder = agents[i].folder
         if !folder.isEmpty, (try? FileManager.default.contentsOfDirectory(atPath: folder))?.isEmpty == true {
@@ -494,6 +598,8 @@ final class AgentManager: ObservableObject {
             agents[i].status = failed && v == nil ? .failed : .done
             agents[i].endedAt = Date()
             agents[i].subagentsActive = 0
+            agents[i].activity = ""
+            addStep(i, v == nil ? .error : .status, v == nil ? "Verifica non riuscita" : "Verifica conclusa")
         }
         if v == nil { Log.write("verifica finale non riuscita") }
         closeBatch(v)

@@ -25,8 +25,18 @@ I dati per compilare i moduli stanno in `~/.jarvis/profilo.txt` (chmod 600, fuor
 
 I compiti con schermo e browser (`schermo="sì"`) lavorano uno alla volta.
 
+## Schermo (Freefall)
+Jarvis vede lo schermo e agisce nelle app con i componenti di [Freefall](https://github.com/walidboulanouar/freefall) (MIT), inclusi come sottomodulo in `freefall/` e collegati come pacchetto Swift (`FreefallCore`, `FreefallClient`). Il cervello resta Claude: niente chiavi API.
+- **Strumenti per Claude**: l'app serve un server MCP `jarvis` sul canale locale dei permessi (`/mcp`, stesso token). `mcp__jarvis__guarda` restituisce l'immagine dello schermo (senza le finestre di Jarvis) e la tabella numerata dei controlli dell'app in primo piano; `mcp__jarvis__agisci` esegue comandi riga per riga (`press #N`, `type #N "…"`, `click X Y`, `scroll`, `press cmd+t`, `open "App"`…) e restituisce la nuova immagine. Li ricevono la sessione principale e solo gli agenti con `schermo="sì"` (`Sources/Jarvis/Schermo.swift`, `SchermoMCP.swift`).
+- **In sfondo** (predefinito): i comandi agiscono dentro l'app via accessibilità, il puntatore dell'utente non si muove. Modo `mouse` per trascinamenti, tele e pagine che ignorano l'accessibilità. Il cursore compagno di Freefall mostra dove Jarvis sta agendo.
+- **Conferme**: inviare, eliminare, pagare, disdire e scrivere una password chiedono un sì a voce, leggendo il nome del pulsante o del campo che sta per essere usato (`SicurezzaSchermo.swift`). L'hook lascia passare gli strumenti `mcp__jarvis__*`: la domanda la fa l'app.
+- **Fermare**: Esc premuto due volte entro un secondo ferma tutto ciò che usa lo schermo (anche gli agenti). Col modo `mouse`, toccare mouse o tastiera interrompe.
+- **Comandi istantanei** (`Istantanei.swift`), eseguiti in pochi millisecondi senza Claude: "scorri giù / su [un po', di cinque, di una pagina]", "pagina giù", "ancora", "scheda successiva / precedente", "ingrandisci", "rimpicciolisci", "premi invio", "premi comando T", "premi freccia giù", "clicca", "doppio clic", "clic destro", "digita …", "apri Safari", "apri la cartella download". Nel browser anche "nuova scheda", "torna indietro", "pagina successiva", "ricarica la pagina", "in cima", "in fondo", "cerca nella pagina". Una frase più lunga ("apri Safari e cerca il meteo") va a Claude come sempre.
+- **Permessi**: Accessibilità e Registrazione schermo per Jarvis (Impostazioni di Sistema › Privacy e sicurezza). Se mancano, Jarvis apre la pagina giusta.
+- **Aggiornare Freefall**: `git submodule update --remote freefall`, poi `./scripts/build.sh`.
+
 ## Riposo e risveglio
-Acceso, Jarvis resta invisibile e ascolta solo "**sveglia Jarvis**" (anche con la richiesta nella stessa frase: "sveglia Jarvis, apri Safari"). Allora compare il reattore e resta in conversazione; dopo 45 s di silenzio (`idleSleepSeconds`) o dicendo "dormi" torna a riposo. A riposo nulla di ciò che sente finisce nel registro. Nella barra dei menu: ◉ sveglio, ○ a riposo.
+Acceso, Jarvis resta invisibile e ascolta solo "**sveglia Jarvis**" (anche con la richiesta nella stessa frase: "sveglia Jarvis, apri Safari"). Al posto di "Jarvis" vale anche "**J**" (detto "gei", trascritto J, Jay, Gei…): "sveglia J", "J, basta", "spegni J"; mentre parla, "J" da solo lo ferma come il nome intero. Allora compare il reattore e resta in conversazione; dopo 45 s di silenzio (`idleSleepSeconds`) o dicendo "dormi" torna a riposo. A riposo nulla di ciò che sente finisce nel registro. Nella barra dei menu: ◉ sveglio, ○ a riposo.
 
 Il reattore si espande e si contrae col volume (la tua voce mentre ascolta, la sua mentre parla), diventa ambra quando chiede una conferma, si trascina dove vuoi e ricorda la posizione. Un clic la interrompe.
 
@@ -54,6 +64,12 @@ Il reattore si espande e si contrae col volume (la tua voce mentre ascolta, la s
 | agentModel / agentEffort | "" / medium | modello ed effort degli agenti (vuoto = default di Claude Code) |
 | agentTimeoutMinutes | 45 | oltre questo tempo un agente viene fermato |
 | verifyAtEnd | true | verifica finale prima del resoconto |
+| serverLabels | {} | nomi leggibili dei connettori MCP nelle domande a voce, per esempio `{"claude_ai_Mario_Rossi": "Higgsfield"}` |
+| fishVoiceId | "" | ID della voce fish.audio |
+
+File personali, fuori dal repository (chmod 600):
+- `~/.jarvis/vocabolario.txt`: nomi propri che il riconoscimento deve aspettarsi (clienti, progetti, persone, cartelle), una voce per riga, `#` per i commenti. Si aggiungono a quelli generali fino al limite di 100 consigliato da Apple.
+- `~/.jarvis/glossario.txt`: storpiature tipiche dei tuoi nomi propri ("Raia" è RYA…), aggiunte alle istruzioni di Jarvis.
 
 Chiave ElevenLabs in `~/.jarvis/elevenlabs_key` (chmod 600) o nella variabile `ELEVENLABS_API_KEY`.
 
@@ -78,4 +94,4 @@ Testo di anteprima consigliato: "Buonasera, Signore. Ho preparato la bozza della
 Il widget (`Widget/JarvisWidget.swift`) apre `jarvis://toggle`; lo stato acceso/spento lo scrive l'app nell'App Group `57T4QPB58Z.com.raiseyouraudience.jarvis` (`Shared/StatoJarvis.swift`).
 Registro: `~/.jarvis/logs/jarvis.log`.
 
-Scorciatoia ⌥⌘J: interrompe, sveglia o mette a riposo. Prove: `./scripts/test.sh`.
+Scorciatoia ⌥⌘J: interrompe, sveglia o mette a riposo. A voce, "vai in stand-by" (anche "No Jarvis, standby", "J stand by") fa come ⌥⌘J verso il riposo: tace, scarta il turno in corso e si nasconde. Prove: `./scripts/test.sh`.

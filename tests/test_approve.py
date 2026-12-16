@@ -27,6 +27,13 @@ class Conferme(unittest.TestCase):
                          "creare un account su scala.org a nome di Mario Rossi")
 
 
+    def test_schermo(self):
+        # Le conferme dello schermo le chiede l'app (Schermo.swift), non l'hook.
+        for tool in ("mcp__jarvis__guarda", "mcp__jarvis__agisci"):
+            self.assertIsNone(approve.classify(tool, {"comandi": "press #3"}, {}), tool)
+        self.assertIsNotNone(approve.classify("mcp__claude_ai_Gmail__send_message", {"to": "a@b.c"}, {}))
+
+
 class Anticipo(unittest.TestCase):
     def test_cancello(self):
         import contextlib, io, os, tempfile, threading, time

@@ -16,7 +16,16 @@ final class Listener {
     /// Secondi di pausa che fanno scattare `onPause` (0 = mai).
     var pauseSeconds: Double = 0
 
-    private let engine = AVAudioEngine()
+    /// Motore audio condiviso con Speaker: con la cancellazione dell'eco la voce di Jarvis che esce da qui
+    /// viene tolta dal microfono, così il riconoscimento e l'impronta sentono l'utente anche mentre Jarvis parla.
+    let engine = AVAudioEngine()
+    /// Cancellazione dell'eco (voice processing di macOS) da attivare in `startEngine`.
+    var echoCancellation = false
+    /// La cancellazione dell'eco è davvero attiva.
+    private(set) var echoCancelling = false
+    private var monoFormat: AVAudioFormat?
+    private var configObserver: NSObjectProtocol?
+    private var lastEngineRestart = Date.distantPast
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "it-IT"))
     private let lock = NSLock()
     private var request: SFSpeechAudioBufferRecognitionRequest?
@@ -43,19 +52,63 @@ final class Listener {
 
     init(silenceSeconds: Double) { self.silenceSeconds = silenceSeconds }
 
-    /// Parole che il riconoscimento deve aspettarsi (nomi propri, app, termini del web).
-    static let vocabulary = [
-        "Jarvis", "sveglia Jarvis", "Signore", "dormi", "cookie", "banner", "accetta i cookie", "Safari", "Chrome", "Gmail", "Google",
-        "Drive", "ClickUp", "Vercel", "Finder", "Spotify", "WhatsApp", "Telegram", "YouTube", "Instagram",
-        "Calendario", "Note", "Promemoria", "procedi", "annulla", "disattivati", "mandala direttamente",
-        "senza chiedere conferma", "screenshot", "link", "download", "Scrivania",
+    /// Parole che il riconoscimento deve aspettarsi (nomi propri, app, termini del web, progetti e clienti).
+    /// Apple consiglia al massimo 100 voci: oltre, le ultime possono essere ignorate. Le voci personali
+    /// (clienti, progetti, persone, cartelle) stanno fuori dal repository, in ~/.jarvis/vocabolario.txt
+    /// (una per riga, # per i commenti), e vengono dopo quelle generali. Gli errori che il vocabolario
+    /// non basta a evitare li corregge TextRules.fixTranscript.
+    static let vocabulary: [String] = Array((generalVocabulary + personalVocabulary()).prefix(100))
+
+    static func personalVocabulary() -> [String] {
+        let url = JarvisConfig.dir.appendingPathComponent("vocabolario.txt")
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
+        return text.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && !$0.hasPrefix("#") }
+    }
+
+    static let generalVocabulary = [
+        // Comandi e nome
+        "Jarvis", "sveglia Jarvis", "J", "sveglia J", "Signore", "dormi", "stand-by", "vai in stand-by", "procedi", "annulla",
+        "disattivati", "mandala direttamente", "senza chiedere conferma",
+        // Mac, app e web
+        "Safari", "Chrome", "Gmail", "Google", "Drive", "ClickUp", "Finder", "Spotify", "WhatsApp", "Telegram", "YouTube",
+        "Instagram", "Calendario", "Note", "Promemoria", "Scrivania", "screenshot", "link", "download", "cookie", "banner",
+        "accetta i cookie", "Keynote", "Xcode", "Terminale",
+        // Lavoro con il codice (parole inglesi che il modello italiano storpia)
+        "Claude", "Claude Code", "VS Code", "prompt", "commit", "push", "deploy", "branch", "GitHub", "Vercel", "Supabase",
+        "Stripe", "Next.js", "agente", "task", "coach",
+        // Servizi
+        "fish.audio", "ElevenLabs", "Higgsfield", "Wispr Flow", "IONOS", "Twilio", "GetResponse",
     ]
 
     func startEngine() throws {
+        if engine.isRunning { engine.stop() } // la voce di Jarvis può averlo già avviato: il voice processing va acceso a motore fermo
         let input = engine.inputNode
+        echoCancelling = false
+        if echoCancellation {
+            do {
+                if !input.isVoiceProcessingEnabled { try input.setVoiceProcessingEnabled(true) }
+                // Niente abbassamento della musica o delle altre app mentre Jarvis ascolta.
+                if #available(macOS 14.0, *) {
+                    input.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .min)
+                }
+                echoCancelling = input.isVoiceProcessingEnabled
+            } catch {
+                Log.write("cancellazione dell'eco non disponibile (\(error.localizedDescription)): ascolto senza")
+            }
+        } else if input.isVoiceProcessingEnabled {
+            try? input.setVoiceProcessingEnabled(false)
+        }
         let format = input.outputFormat(forBus: 0)
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+        // Col voice processing macOS dà più canali: il primo è quello ripulito dall'eco, gli altri non servono.
+        monoFormat = format.channelCount > 1
+            ? AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: format.sampleRate, channels: 1, interleaved: false)
+            : nil
+        input.removeTap(onBus: 0)
+        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] raw, _ in
             guard let self else { return }
+            let buffer = self.mono(raw)
             self.lock.lock(); let req = self.request; self.lock.unlock()
             req?.append(buffer)
             self.onAudio?(buffer)
@@ -68,10 +121,41 @@ final class Listener {
                 DispatchQueue.main.async { if self.isListening { self.onLevel?(level); self.holdIfSpeaking(level) } }
             }
         }
+        _ = engine.mainMixerNode // con il voice processing ingresso e uscita sono la stessa unità: l'uscita va collegata
         engine.prepare()
         try engine.start()
-        Log.write("microfono attivo; riconoscimento on-device: \(recognizer?.supportsOnDeviceRecognition == true)")
+        if configObserver == nil {
+            configObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange,
+                                                                    object: engine, queue: .main) { [weak self] _ in
+                self?.engineConfigurationChanged()
+            }
+        }
+        Log.write("microfono attivo (\(format.channelCount) canali, \(Int(format.sampleRate)) Hz); cancellazione dell'eco: "
+                  + "\(echoCancelling ? "attiva" : "spenta"); riconoscimento on-device: \(recognizer?.supportsOnDeviceRecognition == true)")
     }
+
+    /// Primo canale in un buffer mono (riconoscimento e impronta vogliono un solo canale).
+    private func mono(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer {
+        guard let monoFormat, let src = buffer.floatChannelData,
+              let out = AVAudioPCMBuffer(pcmFormat: monoFormat, frameCapacity: buffer.frameLength),
+              let dst = out.floatChannelData else { return buffer }
+        out.frameLength = buffer.frameLength
+        dst[0].update(from: src[0], count: Int(buffer.frameLength))
+        return out
+    }
+
+    /// Microfono o uscita cambiati (cuffie, AirPods): il motore si ferma da solo. Lo riaccendo con il formato nuovo.
+    private func engineConfigurationChanged() {
+        // Il riavvio stesso può generare un altro avviso: uno ogni 2 s basta.
+        guard Date().timeIntervalSince(lastEngineRestart) > 2 else { return }
+        lastEngineRestart = Date()
+        Log.write("dispositivo audio cambiato: riavvio il microfono")
+        do { try startEngine() } catch { Log.write("microfono non ripartito: \(error.localizedDescription)") }
+        if isListening { pause(); resume() }
+    }
+
+    /// Voce sopra il rumore di fondo in questo momento (sul segnale già ripulito dall'eco, se attiva).
+    var voiceActive: Bool { isListening && voicedBuffers >= 3 }
 
     func resume() {
         guard !isListening else { return }
@@ -147,7 +231,7 @@ final class Listener {
                 firstSegmentAt = start
                 lastText = text
                 lastWordAt = Date()
-                onPartial?(Listener.join(committed, text))
+                onPartial?(TextRules.fixTranscript(Listener.join(committed, text)))
                 armSilenceTimer()
             }
             // Il riconoscimento chiude il pezzo da solo durante una pausa: lo tengo e continuo ad ascoltare.
@@ -177,7 +261,7 @@ final class Listener {
             pauseTimer = Timer.scheduledTimer(withTimeInterval: pauseSeconds, repeats: false) { [weak self] _ in
                 guard let self, self.isListening, self.voicedBuffers == 0 else { return }
                 let text = Listener.join(self.committed, self.lastText)
-                if !text.isEmpty { self.onPause?(text) }
+                if !text.isEmpty { self.onPause?(TextRules.fixTranscript(text)) }
             }
         }
     }
@@ -216,6 +300,6 @@ final class Listener {
         lastText = ""
         end()
         if isListening { begin() }
-        if !text.isEmpty { onUtterance?(text) }
+        if !text.isEmpty { onUtterance?(TextRules.fixTranscript(text)) }
     }
 }

@@ -3,6 +3,11 @@ import Foundation
 /// Sessione persistente di Claude Code in modalità headless (stream-json in ingresso e in uscita).
 /// Usa l'abbonamento con cui Claude Code è già autenticato: nessuna chiave API.
 final class ClaudeBridge {
+    /// Tempo concesso all'hook dei permessi. Deve superare l'attesa più lunga dello script (hooks/approve.py:
+    /// 60 s di anticipo + 480 s di risposta): così è sempre lo script a decidere (e nel dubbio nega) e mai
+    /// Claude Code a interromperlo, con un esito che dipenderebbe da come tratta un hook scaduto.
+    static let hookTimeoutSeconds = 600
+
     var onReady: (() -> Void)?
     var onText: ((String) -> Void)?
     var onTextBlockEnd: (() -> Void)?
@@ -33,6 +38,8 @@ final class ClaudeBridge {
             "--permission-mode", "manual",
             "--permission-prompts", "none",
             "--disable-slash-commands",
+            // Occhi e mani sullo schermo (Freefall), serviti dall'app stessa sul canale dei permessi.
+            "--mcp-config", ClaudeBridge.mcpConfig(port: port, token: token, agentId: ""),
         ]
         if !config.model.isEmpty { args += ["--model", config.model] }
         if !config.effort.isEmpty { args += ["--effort", config.effort] }
@@ -56,11 +63,22 @@ final class ClaudeBridge {
             "hooks": [
                 "PreToolUse": [[
                     "matcher": "*",
-                    "hooks": [["type": "command", "command": hookCommand, "timeout": Int(config.approvalTimeoutSeconds) + 60]]
+                    "hooks": [["type": "command", "command": hookCommand, "timeout": ClaudeBridge.hookTimeoutSeconds]]
                 ]]
             ]
         ]
         return String(data: (try? JSONSerialization.data(withJSONObject: settings)) ?? Data(), encoding: .utf8) ?? "{}"
+    }
+
+    /// Server MCP `jarvis` (SchermoMCP) sul canale locale di Jarvis. `agentId` dice per quale compito
+    /// le conferme a voce vengono chieste (vuoto = la sessione principale).
+    static func mcpConfig(port: UInt16, token: String, agentId: String) -> String {
+        var headers = ["X-Jarvis-Token": token]
+        if !agentId.isEmpty { headers["X-Jarvis-Agent"] = agentId }
+        let cfg: [String: Any] = ["mcpServers": [SchermoMCP.nomeServer: [
+            "type": "http", "url": "http://127.0.0.1:\(port)/mcp", "headers": headers,
+        ]]]
+        return String(data: (try? JSONSerialization.data(withJSONObject: cfg)) ?? Data(), encoding: .utf8) ?? "{}"
     }
 
     static func environment(port: UInt16, token: String) -> [String: String] {
@@ -84,9 +102,14 @@ final class ClaudeBridge {
         p.standardOutput = outPipe
         p.standardError = errPipe
 
+        let exit = ExitAfterOutput { [weak self] code in self?.onExit?(code) }
         outPipe.fileHandleForReading.readabilityHandler = { [weak self] h in
             let d = h.availableData
-            if d.isEmpty { h.readabilityHandler = nil; return }
+            if d.isEmpty {
+                h.readabilityHandler = nil
+                DispatchQueue.main.async { exit.outputDidClose() }
+                return
+            }
             DispatchQueue.main.async { self?.consume(d) }
         }
         errPipe.fileHandleForReading.readabilityHandler = { h in
@@ -94,8 +117,9 @@ final class ClaudeBridge {
             if d.isEmpty { h.readabilityHandler = nil; return }
             if let s = String(data: d, encoding: .utf8) { Log.write("claude stderr: \(s.trimmingCharacters(in: .whitespacesAndNewlines))") }
         }
-        p.terminationHandler = { [weak self] proc in
-            DispatchQueue.main.async { self?.onExit?(proc.terminationStatus) }
+        p.terminationHandler = { proc in
+            let code = proc.terminationStatus
+            DispatchQueue.main.async { exit.processDidExit(code) }
         }
         try p.run()
         process = p

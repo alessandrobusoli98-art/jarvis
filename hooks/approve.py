@@ -47,8 +47,7 @@ MONEY_WORDS = ("buy", "purchase", "pay", "transfer", "rent", "checkout", "order"
 DESTROY_WORDS = ("delete", "trash", "remove", "archive", "unpublish", "cancel", "rollback",
                  "promote", "pause_project", "revoke", "disable", "spam")
 SERVER_LABELS = {"claude_ai_Gmail": "Gmail", "claude_ai_Google_Drive": "Google Drive",
-                 "claude_ai_ClickUp": "ClickUp", "claude_ai_Higgsfield": "Higgsfield",
-                 "plugin_vercel_vercel": "Vercel"}
+                 "claude_ai_ClickUp": "ClickUp", "plugin_vercel_vercel": "Vercel"}
 
 # --- Bash: solo questi schemi richiedono conferma; tutto il resto passa ---
 BASH_RULES = [
@@ -91,11 +90,13 @@ def classify_bash(inp):
     return None
 
 
-def classify_mcp(tool, inp):
+def classify_mcp(tool, inp, cfg=None):
     parts = tool.split("__")
     server = parts[1] if len(parts) > 2 else ""
     name = parts[-1].lower()
-    label = SERVER_LABELS.get(server, server.replace("claude_ai_", "").replace("plugin_", "").replace("_", " "))
+    # Connettori con nomi personali ("claude_ai_Mario_Rossi" → "Higgsfield"): "serverLabels" in config.json.
+    labels = {**SERVER_LABELS, **((cfg or {}).get("serverLabels") or {})}
+    label = labels.get(server, server.replace("claude_ai_", "").replace("plugin_", "").replace("_", " "))
 
     if "gmail" in server.lower() and name in ("send_message", "reply", "forward"):
         to = inp.get("to") or inp.get("recipients") or ""
@@ -135,8 +136,11 @@ def classify(tool, inp, cfg):
         if path.startswith(PROTECTED_PATHS) or os.path.basename(path).startswith(".env"):
             return f"modificare il file di sistema {os.path.basename(path) or path}"
         return None
+    if tool.startswith("mcp__jarvis__"):
+        # Schermo (Freefall): le conferme le chiede l'app stessa, che sa quale pulsante sta per premere.
+        return None
     if tool.startswith("mcp__"):
-        return classify_mcp(tool, inp)
+        return classify_mcp(tool, inp, cfg)
     return None
 
 
@@ -154,7 +158,9 @@ def ask_jarvis(action, tool):
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=170) as resp:
+        # Coda di domande (più agenti) + "Sì o no?": l'attesa può essere lunga. Resta sotto i 600 s del timeout
+        # dell'hook (ClaudeBridge.hookTimeoutSeconds) meno i 60 s di wait_gate, così decide sempre lo script.
+        with urllib.request.urlopen(req, timeout=480) as resp:
             ans = json.load(resp)
     except Exception as e:  # noqa: BLE001
         decide("deny", f"Conferma vocale non riuscita ({e}).")

@@ -116,11 +116,12 @@ final class VoicePrint {
     }
 
     /// Somiglianza fra gli ultimi secondi di microfono e l'impronta: il massimo su finestre da 1,2 s negli
-    /// ultimi 3 s, perché il testo riconosciuto arriva in ritardo e un "stop" dura mezzo secondo.
-    func score() -> Float? {
+    /// ultimi `seconds` (3 s quando parte dal testo, che arriva in ritardo; meno per i controlli sull'audio,
+    /// che girano spesso). Un "stop" dura mezzo secondo: le finestre si sovrappongono ogni 0,4 s.
+    func score(seconds: Double = 3.0) -> Float? {
         lock.lock(); let ref = reference; lock.unlock()
         guard let ref else { return nil }
-        let audio = recent(3.0)
+        let audio = recent(seconds)
         let win = Int(1.2 * VoicePrint.sampleRate), hop = Int(0.4 * VoicePrint.sampleRate)
         guard audio.count >= win else { return embedding(audio).map { VoicePrint.cosine($0, ref) } }
         var best: Float = -1
@@ -133,9 +134,9 @@ final class VoicePrint {
     }
 
     /// Verifica asincrona (circa 40 ms fuori dal thread principale); il risultato torna sul thread principale.
-    func verify(threshold: Float, completion: @escaping (Bool, Float) -> Void) {
+    func verify(threshold: Float, seconds: Double = 3.0, completion: @escaping (Bool, Float) -> Void) {
         queue.async {
-            let s = self.score() ?? -1
+            let s = self.score(seconds: seconds) ?? -1
             DispatchQueue.main.async { completion(s >= threshold, s) }
         }
     }

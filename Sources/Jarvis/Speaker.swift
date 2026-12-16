@@ -46,7 +46,9 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegat
     private static let maxDownloads = 3
 
     // Riproduzione in flusso
-    private let engine = AVAudioEngine()
+    private let engine: AVAudioEngine
+    /// Il motore è quello del microfono (cancellazione dell'eco): anche i file interi passano da lì.
+    private let sharedEngine: Bool
     private let node = AVAudioPlayerNode()
     private var engineReady = false
     private var nodeFormat: AVAudioFormat?
@@ -79,8 +81,11 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegat
             && elevenKey != nil && !config.elevenLabsVoiceId.isEmpty
     }
 
-    init(config: JarvisConfig) {
+    /// `engine`: motore audio del microfono, così la cancellazione dell'eco conosce la voce di Jarvis e la toglie.
+    init(config: JarvisConfig, engine: AVAudioEngine? = nil) {
         self.config = config
+        self.engine = engine ?? AVAudioEngine()
+        self.sharedEngine = engine != nil
         self.elevenKey = JarvisConfig.elevenLabsKey()
         self.fishKey = JarvisConfig.fishKey()
         self.systemVoice = Speaker.pickSystemVoice(config.systemVoice)
@@ -149,6 +154,13 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegat
                          next.fromCache ? " (cache)" : next.pcm.isEmpty ? "" : " (flusso)",
                          String(next.text.prefix(40))))
         onStart?()
+        // Frase già intera (cache o download finito): con il motore condiviso la decodifico e la suono da lì,
+        // altrimenti AVAudioPlayer la farebbe uscire fuori dalla cancellazione dell'eco.
+        if next.pcm.isEmpty, sharedEngine, let data = next.audio {
+            let dec = MP3StreamDecoder()
+            let bufs = dec.feed(data) + dec.finish()
+            if !dec.failed { next.pcm = bufs }
+        }
         if !next.pcm.isEmpty, startStream(next) {
             startMeter()
         } else if let data = next.audio, let p = try? AVAudioPlayer(data: data) {

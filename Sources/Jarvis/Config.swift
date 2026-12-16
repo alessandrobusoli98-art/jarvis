@@ -17,7 +17,7 @@ struct JarvisConfig: Codable {
     var elevenLabsStyle: Double = 0.15
     var elevenLabsSpeed: Double = 1.0
     /// fish.audio: ID del modello vocale (reference_id) e motore (header "model").
-    var fishVoiceId: String = "939e15c444e2444ca7ff61245fa9bf1c"
+    var fishVoiceId: String = ""
     var fishModel: String = "s3-pro"
     /// low | balanced | normal (normal = qualità massima, più lenta).
     var fishLatency: String = "balanced"
@@ -42,6 +42,17 @@ struct JarvisConfig: Codable {
     /// quanto questa soglia (coseno 0–1; più alta = più severo). Il registro mostra il punteggio di ogni tentativo.
     /// Si rilegge da config.json a ogni verifica: si regola senza riavviare. Senza impronta registrata non vale.
     var voiceThreshold: Double = 0.4
+    /// Cancellazione dell'eco sul microfono (voice processing di macOS, in locale): la voce di Jarvis dagli altoparlanti
+    /// viene tolta da ciò che sente il microfono, così mentre parla sente l'utente. false = comportamento precedente.
+    var echoCancellation: Bool = true
+    /// Con l'impronta registrata, mentre Jarvis parla la voce sentita dal microfono viene confrontata con l'impronta
+    /// a intervalli regolari, anche se il riconoscimento non trascrive nulla (prima serviva una parola trascritta).
+    var voiceCheckWhileSpeaking: Bool = true
+    /// Mentre Jarvis parla, queste parole trascritte lo fermano subito anche se l'impronta non le riconosce,
+    /// purché non siano nella frase che Jarvis sta dicendo (la sua eco). Per il resto vale l'impronta.
+    /// false = solo l'impronta (più severo con la TV, ma i richiami brevi possono sfuggire).
+    var stopWordsIgnoreVoice: Bool = true
+    var stopWords: [String] = ["jarvis", "basta", "fermati"]
     /// Secondi di registrazione per l'impronta ("registra la mia voce").
     var voiceEnrollSeconds: Double = 25
     /// Agenti: quanti lavorano insieme (gli altri aspettano in coda), modello ed effort (vuoto = default di Claude Code).
@@ -121,25 +132,42 @@ struct JarvisConfig: Codable {
     }
 }
 
+/// Registro in ~/.jarvis/logs/jarvis.log: leggibile solo dall'utente, segreti mascherati (Redact), ruotato oltre 2 MB
+/// anche mentre Jarvis resta acceso (una sola copia precedente, jarvis.1.log).
 enum Log {
-    private static let handle: FileHandle? = {
-        let url = JarvisConfig.logDir.appendingPathComponent("jarvis.log")
-        // Rotazione all'avvio: oltre 2 MB il registro passa a jarvis.1.log (una sola copia precedente).
-        if let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int, size > 2_000_000 {
-            let old = JarvisConfig.logDir.appendingPathComponent("jarvis.1.log")
-            try? FileManager.default.removeItem(at: old)
-            try? FileManager.default.moveItem(at: url, to: old)
-        }
-        if !FileManager.default.fileExists(atPath: url.path) { FileManager.default.createFile(atPath: url.path, contents: nil) }
-        let h = try? FileHandle(forWritingTo: url)
-        h?.seekToEndOfFile()
-        return h
-    }()
+    static let maxBytes = 2_000_000
+    private static let url = JarvisConfig.logDir.appendingPathComponent("jarvis.log")
+    private static var handle: FileHandle?
+    private static var written = 0
     private static let queue = DispatchQueue(label: "jarvis.log")
     private static let fmt: DateFormatter = { let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd HH:mm:ss"; return f }()
 
     static func write(_ msg: String) {
-        let line = "[\(fmt.string(from: Date()))] \(msg)\n"
-        queue.async { if let d = line.data(using: .utf8) { handle?.write(d) } }
+        let stamp = fmt.string(from: Date())
+        queue.async {
+            let line = "[\(stamp)] \(Redact.clean(msg))\n"  // mascheratura fuori dal thread principale
+            if handle == nil || written > maxBytes { open() }
+            if let d = line.data(using: .utf8) { handle?.write(d); written += d.count }
+        }
+    }
+
+    /// Apre (o riapre dopo la rotazione) il file. Solo dalla coda del registro.
+    private static func open() {
+        let fm = FileManager.default
+        try? handle?.close()
+        handle = nil
+        try? fm.createDirectory(at: JarvisConfig.logDir, withIntermediateDirectories: true)
+        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: JarvisConfig.dir.path)
+        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: JarvisConfig.logDir.path)
+        if let size = (try? fm.attributesOfItem(atPath: url.path))?[.size] as? Int, size > maxBytes {
+            let old = JarvisConfig.logDir.appendingPathComponent("jarvis.1.log")
+            try? fm.removeItem(at: old)
+            try? fm.moveItem(at: url, to: old)
+        }
+        if !fm.fileExists(atPath: url.path) { fm.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600]) }
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: JarvisConfig.profileURL.path)
+        handle = try? FileHandle(forWritingTo: url)
+        written = Int((try? handle?.seekToEnd()) ?? 0)
     }
 }
