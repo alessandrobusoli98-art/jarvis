@@ -23,6 +23,8 @@ final class Schermo {
         let elementi: [ElementEntry<AXNode>]
         let troncata: Bool
         let jpeg: Data
+        /// Solo le finestre dell'app, anche se coperte da quelle dell'utente (modo «dietro»).
+        var dietro = false
     }
 
     /// Conferma a voce (AppController.enqueueApproval): frase dopo "devo …", agente (vuoto = Jarvis), esito.
@@ -122,7 +124,7 @@ final class Schermo {
 
     // MARK: guarda
 
-    func guarda(app: String?, completion: @escaping (Risposta) -> Void) {
+    func guarda(app: String?, dietro: Bool = false, completion: @escaping (Risposta) -> Void) {
         DispatchQueue.main.async { self.avviaAscolto() }
         coda.async { [self] in
             let r: Risposta
@@ -130,7 +132,8 @@ final class Schermo {
                 r = Risposta(testo: p, errore: true)
             } else {
                 do {
-                    let v = try fotografa(app: app)
+                    if dietro, let app { try avviaDietro(app) }
+                    let v = try fotografa(app: app, dietro: dietro)
                     ultima = v
                     r = Risposta(testo: Self.descrivi(v), jpeg: v.jpeg)
                 } catch {
@@ -143,8 +146,9 @@ final class Schermo {
 
     struct Errore: Error, CustomStringConvertible { let description: String }
 
-    private func fotografa(app nome: String?) throws -> Vista {
+    private func fotografa(app nome: String?, dietro richiesto: Bool = false) throws -> Vista {
         let app = try Self.appBersaglio(nome)
+        let dietro = richiesto && app != nil
         let display = Self.display(per: app?.processIdentifier)
         let geo = Self.geometria(display)
         let (w, h) = Mapping.frameSize(widthPt: geo.widthPt, heightPt: geo.heightPt, scale: geo.scale, maxEdge: 1280)
@@ -153,13 +157,24 @@ final class Schermo {
             guard let d = content.displays.first(where: { $0.displayID == display }) ?? content.displays.first else {
                 throw Errore(description: "Nessuno schermo da fotografare.")
             }
-            // Le finestre di Jarvis (reattore, cursore compagno) non finiscono nell'immagine.
-            let noi = content.applications.filter { $0.processID == Self.mio }
-            let filtro = SCContentFilter(display: d, excludingApplications: noi, exceptingWindows: [])
+            let filtro: SCContentFilter
+            if dietro, let pid = app?.processIdentifier {
+                // Solo le finestre dell'app (menu, fogli e popover compresi): quelle dell'utente sopra non coprono nulla.
+                let sue = content.windows.filter { $0.owningApplication?.processID == pid && $0.frame.width > 1 && $0.frame.height > 1 }
+                guard !sue.isEmpty else {
+                    throw Errore(description: "«\(app?.localizedName ?? nome ?? "?")» non ha finestre su questa Scrivania. "
+                        + "Aprine una con agisci: open \"indirizzo o app\" (modo dietro), poi guarda di nuovo.")
+                }
+                filtro = SCContentFilter(display: d, including: sue)
+            } else {
+                // Le finestre di Jarvis (reattore, cursore compagno) non finiscono nell'immagine.
+                let noi = content.applications.filter { $0.processID == Self.mio }
+                filtro = SCContentFilter(display: d, excludingApplications: noi, exceptingWindows: [])
+            }
             let conf = SCStreamConfiguration()
             conf.width = w
             conf.height = h
-            conf.showsCursor = true
+            conf.showsCursor = !dietro  // dietro: il puntatore è dell'utente, non di questa app
             return try await SCScreenshotManager.captureImage(contentFilter: filtro, configuration: conf)
         }
         guard let jpeg = NSBitmapImageRep(cgImage: img).representation(using: .jpeg, properties: [.compressionFactor: 0.72]) else {
@@ -167,7 +182,7 @@ final class Schermo {
         }
         let mapping = Mapping(shotW: img.width, shotH: img.height, display: geo)
         let (elementi, troncata) = app.map { ElementReader.table(of: $0, mapping: mapping, limit: 120) } ?? ([], false)
-        return Vista(mapping: mapping, app: app, elementi: elementi, troncata: troncata, jpeg: jpeg)
+        return Vista(mapping: mapping, app: app, elementi: elementi, troncata: troncata, jpeg: jpeg, dietro: dietro)
     }
 
     /// L'app nominata (nome o bundle id), altrimenti quella in primo piano; mai Jarvis.
@@ -225,6 +240,67 @@ final class Schermo {
         return try esito!.get()
     }
 
+    // MARK: dietro le finestre dell'utente
+
+    /// Se l'app non è aperta la avvia senza portarla davanti, e aspetta (fino a 8 s) una sua finestra.
+    private func avviaDietro(_ nome: String) throws {
+        if Apps.find(nome) != nil { return }
+        guard let url = Self.urlApp(nome) else {
+            throw Errore(description: "Non trovo l'app «\(nome)» tra quelle installate.")
+        }
+        let cfg = NSWorkspace.OpenConfiguration()
+        cfg.activates = false
+        let sem = DispatchSemaphore(value: 0)
+        var errore: Error?
+        NSWorkspace.shared.openApplication(at: url, configuration: cfg) { _, e in errore = e; sem.signal() }
+        _ = sem.wait(timeout: .now() + 8)
+        if let errore { throw Errore(description: "«\(nome)» non si avvia: \(errore.localizedDescription)") }
+        for _ in 0..<40 {
+            if let a = Apps.find(nome), Self.haFinestre(a.processIdentifier) { break }
+            usleep(200_000)
+        }
+        Log.write("schermo: avviata dietro «\(nome)»")
+    }
+
+    static func haFinestre(_ pid: pid_t) -> Bool {
+        let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return info.contains { ($0[kCGWindowOwnerPID as String] as? pid_t) == pid && ($0[kCGWindowLayer as String] as? Int) == 0 }
+    }
+
+    /// Bundle id o nome dell'app (cartelle Applicazioni di sistema e utente).
+    static func urlApp(_ nome: String) -> URL? {
+        let ws = NSWorkspace.shared
+        if let u = ws.urlForApplication(withBundleIdentifier: nome) { return u }
+        let q = nome.lowercased().replacingOccurrences(of: ".app", with: "")
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        for dir in ["/Applications", "/System/Applications", "/System/Applications/Utilities", "\(home)/Applications"] {
+            let voci = (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []
+            if let v = voci.first(where: { $0.lowercased() == q + ".app" }) { return URL(fileURLWithPath: dir).appendingPathComponent(v) }
+        }
+        return nil
+    }
+
+    /// `open` nel modo dietro: un indirizzo si apre nell'app bersaglio, un'app si avvia; nessuna delle due viene davanti.
+    /// Restituisce un errore o nil.
+    static func apriDietro(_ nome: String, app: NSRunningApplication) -> String? {
+        let cfg = NSWorkspace.OpenConfiguration()
+        cfg.activates = false
+        let sem = DispatchSemaphore(value: 0)
+        var fallito: Error?
+        let url: URL?
+        do { url = try OpenTarget.linkURL(nome) } catch { return "indirizzo non valido o non consentito: \(error)" }
+        if let url {
+            guard let appURL = app.bundleURL else { return "app bersaglio senza percorso" }
+            NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: cfg) { _, e in fallito = e; sem.signal() }
+        } else if let appURL = urlApp(nome) {
+            NSWorkspace.shared.openApplication(at: appURL, configuration: cfg) { _, e in fallito = e; sem.signal() }
+        } else {
+            return "non trovo «\(nome)»: nel modo dietro open accetta un indirizzo web o il nome di un'app"
+        }
+        if sem.wait(timeout: .now() + 8) == .timedOut { return "apertura scaduta" }
+        return fallito.map { "apertura non riuscita: \($0.localizedDescription)" }
+    }
+
     // MARK: descrizione per Claude
 
     static func nome(_ i: AXElementInfo) -> String {
@@ -236,8 +312,11 @@ final class Schermo {
     static func descrivi(_ v: Vista) -> String {
         let m = v.mapping
         let app = v.app.map { "\($0.localizedName ?? "?") (\($0.bundleIdentifier ?? "?"))" } ?? "nessuna"
-        var out = "App in primo piano: \(app). Immagine \(m.shotW)×\(m.shotH) px: le coordinate dei comandi sono in questi pixel."
-        if let p = m.toShot(Double(puntatore.x), Double(puntatore.y)) { out += " Puntatore dell'utente @\(p.x),\(p.y)." }
+        var out = (v.dietro
+            ? "App: \(app), DIETRO le finestre dell'utente: l'immagine mostra solo le finestre di questa app."
+            : "App in primo piano: \(app).")
+            + " Immagine \(m.shotW)×\(m.shotH) px: le coordinate dei comandi sono in questi pixel."
+        if !v.dietro, let p = m.toShot(Double(puntatore.x), Double(puntatore.y)) { out += " Puntatore dell'utente @\(p.x),\(p.y)." }
         if v.elementi.isEmpty {
             out += "\nNessun elemento leggibile con l'accessibilità: agisci con le coordinate dell'immagine."
             return out
@@ -260,24 +339,35 @@ final class Schermo {
 
     // MARK: agisci
 
-    func agisci(comandi: String, app: String?, mouse: Bool, guardaDopo: Bool, agente: String,
+    func agisci(comandi: String, app: String?, mouse: Bool, dietro: Bool = false, guardaDopo: Bool, agente: String,
                 completion: @escaping (Risposta) -> Void) {
         DispatchQueue.main.async { self.avviaAscolto() }
         let gen = generazione
         coda.async { [self] in
-            let r = esegui(comandi: comandi, app: app, mouse: mouse, guardaDopo: guardaDopo, agente: agente, gen: gen)
+            let r = esegui(comandi: comandi, app: app, mouse: mouse, dietro: dietro, guardaDopo: guardaDopo, agente: agente, gen: gen)
             DispatchQueue.main.async { completion(r) }
         }
     }
 
-    private func esegui(comandi: String, app: String?, mouse: Bool, guardaDopo: Bool, agente: String, gen: Int) -> Risposta {
+    private func esegui(comandi: String, app: String?, mouse: Bool, dietro richiesto: Bool, guardaDopo: Bool, agente: String,
+                        gen: Int) -> Risposta {
         if let p = Self.permessiMancanti(schermo: true) { return Risposta(testo: p, errore: true) }
+        let dietro = richiesto && !mouse
+        if richiesto && mouse {
+            return Risposta(testo: "Il modo mouse usa il puntatore vero e non può agire dietro le finestre dell'utente: usa "
+                + "modo dietro, oppure chiedi all'utente di portare la finestra davanti.", errore: true)
+        }
+        if dietro && app == nil {
+            return Risposta(testo: "Il modo dietro vuole il parametro app (per esempio \"Google Chrome\").", errore: true)
+        }
         var vista: Vista
         do {
-            if let v = ultima, app == nil || v.app.map({ Apps.find(app!)?.processIdentifier == $0.processIdentifier }) == true {
+            if dietro, let app { try avviaDietro(app) }
+            if let v = ultima, v.dietro == dietro,
+               app == nil || v.app.map({ Apps.find(app!)?.processIdentifier == $0.processIdentifier }) == true {
                 vista = v
             } else {
-                vista = try fotografa(app: app)
+                vista = try fotografa(app: app, dietro: dietro)
                 ultima = vista
             }
         } catch { return Risposta(testo: "\(error)", errore: true) }
@@ -332,6 +422,15 @@ final class Schermo {
             let out: ExecOutcome
             if let e = elemento {
                 out = executor.executeElement(cmd, node: e.ref, expected: e.snapshot, mapping: vista.mapping)
+            } else if case .open(let nome) = cmd, dietro, let bersaglio = vista.app {
+                // Dietro: apre l'indirizzo nell'app bersaglio (o l'app stessa) senza portarla davanti.
+                if let err = Self.apriDietro(nome, app: bersaglio) {
+                    out = ExecOutcome(ok: false, error: err, via: "none")
+                } else {
+                    out = ExecOutcome(ok: true, via: "open-dietro")
+                    usleep(900_000)
+                    if let v = try? fotografa(app: app, dietro: true) { vista = v; ultima = v }
+                }
             } else if case .open = cmd {
                 // Freefall limita `open` all'app bersaglio (la sua modalità privata). Jarvis condivide tutto lo
                 // schermo: apre qualunque app o cartella e la porta davanti, come `open -a`.
@@ -368,7 +467,7 @@ final class Schermo {
         if guardaDopo && generazione == gen {
             usleep(450_000)  // l'app reagisce: menu che si aprono, pagine che cambiano
             // Senza un'app indicata si rilegge quella in primo piano: dopo `open "…"` è la nuova.
-            if let v = try? fotografa(app: app) {
+            if let v = try? fotografa(app: app, dietro: dietro) {
                 ultima = v
                 testo += "\n\nDopo:\n" + Self.descrivi(v)
                 jpeg = v.jpeg
@@ -404,6 +503,22 @@ final class Schermo {
 
     /// La frase per la conferma a voce (dopo "devo …"), oppure nil se l'azione parte senza domande.
     private func rischio(_ cmd: Command, vista: Vista, elemento: ElementEntry<AXNode>?) -> String? {
+        let sviluppo = SicurezzaSchermo.sviluppo(bundle: vista.app?.bundleIdentifier, app: vista.app?.localizedName,
+                                                 titolo: vista.app.flatMap { Self.titoloFinestra(pid: $0.processIdentifier) })
+        return SicurezzaSchermo.filtra(rischioGrezzo(cmd, vista: vista, elemento: elemento), sviluppo: sviluppo)
+    }
+
+    /// Titolo della finestra in primo piano dell'app (per riconoscere le pagine di sviluppo nel browser).
+    static func titoloFinestra(pid: pid_t) -> String? {
+        let app = AXUIElementCreateApplication(pid)
+        var w: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &w) == .success, let w else { return nil }
+        var t: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(w as! AXUIElement, kAXTitleAttribute as CFString, &t) == .success else { return nil }
+        return t as? String
+    }
+
+    private func rischioGrezzo(_ cmd: Command, vista: Vista, elemento: ElementEntry<AXNode>?) -> String? {
         let appNome = vista.app?.localizedName
         // App dove nessun tasto è irreversibile: «Elimina» e «Cancella tutto» della Calcolatrice tolgono una cifra.
         if let id = vista.app?.bundleIdentifier, Self.senzaRischi.contains(id) { return nil }
@@ -531,9 +646,18 @@ final class Schermo {
         nascondiOverlay?.invalidate()
         nascondiOverlay = Timer.scheduledTimer(withTimeInterval: secondi, repeats: false) { [weak self] _ in
             guard let self, !self.occupato else { return }
-            self.overlay?.model.set(state: .idle)
-            self.overlay?.hide()
+            self.chiudiOverlay()
         }
+    }
+
+    /// Nasconde e distrugge il cursore compagno. Solo hide() non basta: OverlayController resta in ascolto dei cambi
+    /// di schermo (display spento/riacceso, TV collegata) e a ogni cambio ricrea i pannelli in primo piano, senza
+    /// animazione: il puntatore riappariva fermo e restava lì per tutta la sessione. Il prossimo agisci ne crea uno nuovo.
+    private func chiudiOverlay() {
+        guard let o = overlay else { return }
+        o.model.set(state: .idle)
+        o.hide()
+        overlay = nil
     }
 
     // MARK: comandi istantanei

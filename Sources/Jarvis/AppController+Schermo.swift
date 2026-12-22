@@ -5,7 +5,7 @@ extension AppController {
     func wireSchermo() {
         schermo.chiediConferma = { [weak self] azione, agente, done in
             guard let self else { done(false, "Jarvis non disponibile"); return }
-            self.enqueueApproval(azione, agentId: agente, done)
+            self.enqueueApproval(azione, agentId: agente, messaggio: SicurezzaSchermo.èMessaggio(azione), done)
         }
         schermo.onFermaTutto = { [weak self] in self?.fermaSchermo() }
     }

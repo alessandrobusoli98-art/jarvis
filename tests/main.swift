@@ -40,6 +40,21 @@ check(TextRules.wakeCommand("sveglia gay") == "", "sveglia gay (solo accanto a s
 check(TextRules.wakeCommand("J sveglia", atStart: true) == "", "J sveglia in testa")
 check(TextRules.wakeCommand("ho messo la sveglia alle sette", atStart: false) == nil, "sveglia senza nome")
 check(TextRules.wakeCommand("compra il gelato per la sveglia", atStart: true) == nil, "sveglia a metà frase")
+// Registro 19/12: Whisper scrive la s di "sveglia" come z e sulle frasi brevi inventa.
+check(TextRules.wakeCommand("Zviglia Jarvis") == "", "zviglia Jarvis")
+check(TextRules.wakeCommand("Zveglia Jarvis, apri Safari") == "apri Safari", "zveglia Jarvis con richiesta")
+check(TextRules.wakeCommand("Sveglia Giarviss") == "", "sveglia Giarviss")
+check(TextRules.wakeCommand("Sveglia Javis") == "", "sveglia Javis")
+check(TextRules.wakeCommand("sveglia Ja") == "", "sveglia Ja (nome troncato)")
+check(TextRules.wakeCommand("Sveglia Travis") == "", "sveglia Travis")
+check(TextRules.wakeCommand("Sveglia Jar vis, che ore sono") == "che ore sono", "nome spezzato in due parole")
+check(TextRules.wakeCommand("ho parlato con Travis ieri") == nil, "Travis senza sveglia")
+check(!TextRules.preferWhisper(apple: "Sveglia, J", whisper: "Zvillagy"), "richiamo: Apple batte l'invenzione di Whisper")
+check(!TextRules.preferWhisper(apple: "Sveglia Jarvis", whisper: "Zviede Jarvis"), "richiamo: Apple batte Zviede Jarvis")
+check(TextRules.preferWhisper(apple: "Sveglia", whisper: "Sveglia Jarvis"), "richiamo capito solo da Whisper: vale Whisper")
+check(TextRules.preferWhisper(apple: "Sveglia Jarvis apri cloud code", whisper: "Sveglia Jarvis, apri Claude Code"), "richiamo capito da entrambi: vale Whisper")
+check(!TextRules.preferWhisper(apple: "Grande J", whisper: "Grande G"), "nome in frase brevissima: resta Apple")
+check(!TextRules.isNameCall("travis") && !TextRules.isNameCall("servizio"), "nomi veri e parole comuni non fermano Jarvis")
 check(TextRules.isStop("j stop") && TextRules.isStop("jay basta"), "J stop")
 check(TextRules.isDeactivation("spegni j") && TextRules.isDeactivation("buonanotte gei"), "spegni J")
 check(TextRules.isSleepRequest("j dormi") && TextRules.isSleepRequest("grazie jay a riposo"), "J dormi")
@@ -273,6 +288,67 @@ check(SicurezzaSchermo.scrivere(testo: "segreto", campoPassword: true, areaDiTes
 check(SicurezzaSchermo.scrivere(testo: "ciao\na tutti", campoPassword: false, areaDiTesto: false, nomeCampo: "", app: nil) != nil, "a capo in un campo")
 check(SicurezzaSchermo.scrivere(testo: "ciao\na tutti", campoPassword: false, areaDiTesto: true, nomeCampo: "", app: nil) == nil, "a capo in un'area di testo")
 check(SicurezzaSchermo.scrivere(testo: "ciao", campoPassword: false, areaDiTesto: false, nomeCampo: "Cerca", app: nil) == nil, "testo normale")
+
+// Regole dell'utente (16/12): prompt di sviluppo inviati subito; mail e messaggi chiedono sempre.
+let dev = SicurezzaSchermo.sviluppo(bundle: "com.apple.Terminal", app: "Terminale", titolo: nil)
+check(dev, "Terminale è un'app di sviluppo")
+check(SicurezzaSchermo.sviluppo(bundle: "com.apple.Safari", app: "Safari", titolo: "Claude"), "claude.ai nel browser")
+check(!SicurezzaSchermo.sviluppo(bundle: "com.apple.Safari", app: "Safari", titolo: "Posta in arrivo - Gmail"), "Gmail no")
+check(!SicurezzaSchermo.sviluppo(bundle: "com.apple.mail", app: "Mail", titolo: "Claude"), "Mail no, anche se il titolo dice Claude")
+let invioPrompt = SicurezzaSchermo.scrivere(testo: "riprova\n", campoPassword: false, areaDiTesto: false, nomeCampo: "", app: "Terminale")
+check(SicurezzaSchermo.filtra(invioPrompt, sviluppo: true) == nil, "prompt con a capo nel Terminale: subito")
+check(SicurezzaSchermo.filtra(SicurezzaSchermo.premere(nome: "Invia messaggio", dialogo: nil, app: "Claude"), sviluppo: true) == nil, "Invia in Claude: subito")
+check(SicurezzaSchermo.filtra(SicurezzaSchermo.premere(nome: "Invia", dialogo: nil, app: "Mail"), sviluppo: false) != nil, "Invia in Mail: chiede")
+check(SicurezzaSchermo.filtra(SicurezzaSchermo.premere(nome: "Elimina", dialogo: nil, app: "Xcode"), sviluppo: true) != nil, "Elimina in Xcode: chiede")
+check(SicurezzaSchermo.filtra(SicurezzaSchermo.scrivere(testo: "x", campoPassword: true, areaDiTesto: false, nomeCampo: "", app: nil), sviluppo: true) != nil, "password sempre")
+check(SicurezzaSchermo.èMessaggio("inviare, premendo «Invia» in Mail"), "invio = messaggio")
+check(!SicurezzaSchermo.èMessaggio("eliminare, premendo «Elimina»"), "eliminare non è un messaggio")
+
+// Inizio della frase sulla coda di Jarvis (16/12) e scelta del testo definitivo.
+let coda = TextRules.words("ne apro una nuova, chiudo quella attuale o passo a un'altra?")
+check(TextRules.echoTailCount(heard: TextRules.words("un'altra nuova scheda"), spokenTail: coda) == 2, "eco «un'altra» tolta")
+check(TextRules.echoTailCount(heard: TextRules.words("nuova scheda"), spokenTail: coda) == 0, "«nuova scheda» resta intera")
+check(TextRules.echoTailCount(heard: ["no"], spokenTail: TextRules.words("procedo? no")) == 0, "una risposta breve non è eco")
+check(TextRules.dropLeadingWords("Un'altra nuova scheda", 2) == "Nuova scheda", "via le prime due parole")
+check(TextRules.preferWhisper(apple: "La scheda", whisper: "Nuova scheda."), "Whisper corregge la prima parola")
+check(TextRules.preferWhisper(apple: "Apri cloud code e file commit", whisper: "Apri Claude Code e fai il commit"), "Whisper sulle parole inglesi")
+check(!TextRules.preferWhisper(apple: "apri safari", whisper: "Sottotitoli creati dalla comunità Amara.org"), "allucinazione scartata")
+check(!TextRules.preferWhisper(apple: "controlla il deploy su vercel e dimmi se ci sono errori", whisper: "Grazie a tutti, alla prossima settimana con un nuovo video"), "frase diversa scartata")
+check(!TextRules.preferWhisper(apple: "sì", whisper: ""), "Whisper vuoto")
+
+// Nome da solo a riposo (21/12): sveglia solo se la frase intera è il richiamo.
+for s in ["Jarvis", "Jarvis!", "Ehi Jarvis", "Jarvis, Jarvis, Jarvis", "Giarvis?", "Jarvis, mi senti?", "Ok Jarvis", "e Jarvis.", "Ehi J"] {
+    check(TextRules.isNameOnlyCall(s), "richiamo col nome da solo: \(s)")
+}
+for s in ["J", "Gei", "Ok J", "e J", "Ho provato Jarvis ieri", "Jarvis funziona bene", "Travis", "Servizio", "Jarvis non mi sente", "Ehi", ""] {
+    check(!TextRules.isNameOnlyCall(s), "nessun risveglio: \(s)")
+}
+check(TextRules.preferWhisper(apple: "Ciao", whisper: "Jarvis"), "nome a volume basso: Apple scrive Ciao, vale Whisper")
+check(TextRules.silenceWait(for: "Jarvis", base: 2.5, expectingAnswer: false, awaitingWake: true) == 1.2, "a riposo il nome chiude presto")
+check(TextRules.silenceWait(for: "Jarvis", base: 2.5, expectingAnswer: false) == 2.5, "da sveglio il nome aspetta il resto")
+
+// Chiamate (22/12): un processo che tiene solo il microfono non può lasciare Jarvis sordo a riposo.
+let t0 = Date(timeIntervalSince1970: 0)
+func al(_ s: Double) -> Date { t0.addingTimeInterval(s) }
+var regola = RegolaChiamata(limit: 300)
+check(regola.update(mic: [7], output: [], now: al(0)).calls == [7], "microfono appena aperto: chiamata")
+check(regola.update(mic: [7], output: [], now: al(299)).calls == [7], "prima del limite: ancora chiamata")
+let scaduto = regola.update(mic: [7], output: [], now: al(300))
+check(scaduto.calls.isEmpty && scaduto.dropped == [7], "microfono muto da 5 minuti: escluso")
+check(regola.update(mic: [7], output: [], now: al(301)).dropped.isEmpty, "escluso una volta sola nel registro")
+check(regola.update(mic: [7], output: [9], now: al(400)).calls.isEmpty, "la musica di un'altra app non lo rimette in chiamata")
+check(regola.update(mic: [7, 8], output: [8], now: al(401)).calls == [8], "una chiamata vera accanto conta")
+check(regola.update(mic: [7], output: [7], now: al(500)).calls == [7], "se riproduce audio lui stesso torna chiamata")
+var telefonata = RegolaChiamata(limit: 300)
+for s in stride(from: 0.0, through: 7200, by: 60) {
+    check(telefonata.update(mic: [5], output: [5], now: al(s)).calls == [5], "telefonata di due ore, minuto \(Int(s / 60))")
+}
+check(telefonata.update(mic: [], output: [], now: al(7201)).calls.isEmpty, "chiamata finita")
+var riaperto = RegolaChiamata(limit: 300)
+_ = riaperto.update(mic: [7], output: [], now: al(0))
+_ = riaperto.update(mic: [7], output: [], now: al(300))
+_ = riaperto.update(mic: [], output: [], now: al(310))
+check(riaperto.update(mic: [7], output: [], now: al(320)).calls == [7], "microfono chiuso e riaperto: si ricomincia")
 
 if failed > 0 { exit(1) }
 print("Swift: tutte le prove superate")

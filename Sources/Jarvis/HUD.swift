@@ -12,6 +12,17 @@ final class HUDModel: ObservableObject {
     @Published var level: CGFloat = 0
     /// A riposo ma visibile perché ci sono agenti al lavoro.
     @Published var asleep = false
+    /// Una conferma in attesa: compaiono i pulsanti Sì / No.
+    @Published var conferma = false
+    /// Clic su Sì (true) o No (false).
+    var onRisposta: ((Bool) -> Void)?
+    /// Riquadro dei pulsanti nelle coordinate della vista (origine in alto a sinistra): lì i clic vanno ai pulsanti.
+    var rettangoloPulsanti: CGRect = .zero
+}
+
+private struct RettangoloPulsanti: PreferenceKey {
+    static var defaultValue: CGRect = .zero
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) { value = nextValue() }
 }
 
 struct HUDView: View {
@@ -72,6 +83,7 @@ struct HUDView: View {
                         .lineLimit(6)
                         .truncationMode(.head)
                 }
+                if model.conferma { pulsanti }
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 9)
@@ -84,6 +96,30 @@ struct HUDView: View {
         }
         .padding(10)
         .frame(width: 360, height: 400, alignment: .bottom)
+    }
+
+    /// Sì / No per le conferme: valgono quanto la risposta a voce.
+    private var pulsanti: some View {
+        HStack(spacing: 10) {
+            pulsante("No", colore: Color(red: 1.0, green: 0.35, blue: 0.3), risposta: false)
+            pulsante("Sì", colore: Color(red: 0.3, green: 0.85, blue: 0.5), risposta: true)
+        }
+        .padding(.top, 6)
+        .background(GeometryReader { g in Color.clear.preference(key: RettangoloPulsanti.self, value: g.frame(in: .global)) })
+        .onPreferenceChange(RettangoloPulsanti.self) { model.rettangoloPulsanti = $0 }
+        .onDisappear { model.rettangoloPulsanti = .zero }
+    }
+
+    private func pulsante(_ titolo: String, colore: Color, risposta: Bool) -> some View {
+        Button { model.onRisposta?(risposta) } label: {
+            Text(titolo)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 88, height: 30)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(colore.opacity(0.85)))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     /// Una sfera per agente in orbita attorno al reattore; i sottoagenti le girano attorno come satelliti.
@@ -183,15 +219,28 @@ struct AgentOrb: View {
 /// Vista che riceve i clic: un clic fermo è un tocco (interrompe), un trascinamento sposta la sfera.
 final class DraggableHostingView<Content: View>: NSHostingView<Content> {
     var onTap: (() -> Void)?
+    /// True se il punto (coordinate della vista, origine in alto a sinistra) cade su un pulsante SwiftUI:
+    /// quel clic va ai pulsanti invece di diventare tocco o trascinamento.
+    var suPulsante: ((CGPoint) -> Bool)?
     private var downPoint: NSPoint?
     private var dragged = false
+    private var aiPulsanti = false
 
     override func mouseDown(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        let alto = isFlipped ? p : CGPoint(x: p.x, y: bounds.height - p.y)
+        if suPulsante?(alto) == true {
+            aiPulsanti = true
+            super.mouseDown(with: event)
+            return
+        }
+        aiPulsanti = false
         downPoint = event.locationInWindow
         dragged = false
     }
 
     override func mouseDragged(with event: NSEvent) {
+        if aiPulsanti { super.mouseDragged(with: event); return }
         guard let start = downPoint, !dragged else { return }
         let p = event.locationInWindow
         if hypot(p.x - start.x, p.y - start.y) > 3 {
@@ -201,6 +250,7 @@ final class DraggableHostingView<Content: View>: NSHostingView<Content> {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if aiPulsanti { aiPulsanti = false; super.mouseUp(with: event); return }
         if !dragged { onTap?() }
         downPoint = nil
         dragged = false
@@ -226,6 +276,7 @@ final class HUDPanel: NSPanel, NSWindowDelegate {
         delegate = self
         let host = DraggableHostingView(rootView: HUDView(model: model, crew: crew))
         host.onTap = onTap
+        host.suPulsante = { [weak model] p in model.map { $0.conferma && $0.rettangoloPulsanti.contains(p) } ?? false }
         host.wantsLayer = true
         host.layer?.backgroundColor = .clear
         contentView = host

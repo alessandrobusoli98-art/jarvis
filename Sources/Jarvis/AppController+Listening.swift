@@ -10,6 +10,7 @@ extension AppController {
         listener.onAudio = { buffer in vp.append(buffer) }
         listener.echoCancellation = config.echoCancellation
         listener.expectingAnswer = { [weak self] in self?.awaitingAnswer ?? false }
+        listener.awaitingWake = { [weak self] in self.map { !$0.awake && $0.config.wakeOnNameAlone } ?? false }
         listener.pauseSeconds = config.speculateAfterSeconds
         listener.onPause = { [weak self] text in
             self?.logOwnVoiceScore()
@@ -52,6 +53,7 @@ extension AppController {
             // scarterebbe la frase come eco (registro 13/12 16:15: 35 s di dettatura persi così).
             self?.handleUtterance(text)
             self?.releaseVoice()
+            if self?.talkActive == true { self?.endTalk("frase ricevuta") }
         }
     }
 
@@ -102,10 +104,15 @@ extension AppController {
 
         if awaitingAnswer { Log.write("sentito: \(text)"); answerApproval(n); return }
 
-        // A riposo: tutto ciò che non è "sveglia Jarvis" viene ignorato e non finisce nel registro.
+        // A riposo: tutto ciò che non è "sveglia Jarvis" o il nome da solo viene ignorato e non finisce nel registro.
         guard awake else {
             if let command = TextRules.wakeCommand(text) { wake(command: command) }
+            else if config.wakeOnNameAlone && TextRules.isNameOnlyCall(text) { wake(command: nil) }
             else if TextRules.isDeactivation(n) && TextRules.unifyName(n).contains("jarvis") { shutdown() }
+            // Solo il conteggio, mai le parole: serve a capire i richiami mancati senza registrare ciò che si dice.
+            else if TextRules.words(text).contains(where: TextRules.isFullName) {
+                Log.write("a riposo: nome sentito in una frase di \(TextRules.words(text).count) parole, nessun risveglio")
+            }
             return
         }
         Log.write(String(format: "sentito (fine frase dopo %.1f s di silenzio): ", listener.lastWait) + text)
@@ -159,7 +166,7 @@ extension AppController {
         guard let bridge else { speaker.speak("Un momento, \(h): sto ancora avviando i sistemi."); return }
         if TextRules.waivesConfirmation(n) {
             autoApproveTurn = true
-            message += "\n\n(L'utente ha detto di non chiedere conferme per questa richiesta: le azioni sensibili verranno approvate in automatico. Non leggergli la mail prima dell'invio.)"
+            message += "\n\n(L'utente ha detto di non chiedere conferme per questa richiesta: le azioni sensibili verranno approvate in automatico, tranne l'invio di mail e messaggi, che chiede comunque un sì. Non leggergli la mail prima dell'invio.)"
         }
         busy = true
         muteTurn = false

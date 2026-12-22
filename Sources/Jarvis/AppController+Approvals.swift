@@ -4,9 +4,19 @@ import AppKit
 extension AppController {
     // MARK: permessi a voce
 
-    func enqueueApproval(_ action: String, agentId: String, id: UUID = UUID(), _ done: @escaping (Bool, String) -> Void) {
+    /// `messaggio`: invio di mail o messaggi. Regola dell'utente (16/12): aspetta sempre il suo sì, anche quando ha
+    /// detto di non chiedere conferma per la richiesta.
+    func enqueueApproval(_ action: String, agentId: String, messaggio: Bool = false, id: UUID = UUID(),
+                         _ done: @escaping (Bool, String) -> Void) {
+        // Sessioni esterne (VS Code, terminale): solo i pulsanti Sì / No, nessuna domanda a voce.
+        if CanaleEsterno.èEsterno(agentId) {
+            let sessione = String(agentId.dropFirst(CanaleEsterno.prefissoAgente.count))
+            approvals.append(Approval(id: id, action: "Claude (\(sessione)) deve \(action)", voce: false, done: done))
+            if approvals.count == 1 { askNextApproval() }
+            return
+        }
         let agent = agentId.isEmpty ? nil : crew.agent(agentId)
-        if agent?.autoApprove ?? (agentId.isEmpty && autoApproveTurn) {
+        if !messaggio, agent?.autoApprove ?? (agentId.isEmpty && autoApproveTurn) {
             Log.write("permesso concesso in automatico: \(action) — l'utente ha detto di non chiedere conferma")
             done(true, "L'utente ha già autorizzato a voce questa azione, senza conferma")
             return
@@ -25,8 +35,9 @@ extension AppController {
         if i > 0 { approvals.remove(at: i); return }
         approvalTimer?.invalidate()
         awaitingAnswer = false
-        approvals.removeFirst()
-        speaker.speak("Lascio perdere la domanda precedente, \(h): è scaduta.")
+        hud.conferma = false
+        let voce = approvals.removeFirst().voce
+        if voce { speaker.speak("Lascio perdere la domanda precedente, \(h): è scaduta.") }
         if !approvals.isEmpty { askNextApproval() } else { refreshIdleState() }
     }
 
@@ -36,10 +47,21 @@ extension AppController {
         showHUD()
         NSSound(named: "Purr")?.play()
         hud.caption = a.action.prefix(1).uppercased() + a.action.dropFirst() + "?"
-        speaker.speak("\(h), \(a.action). Procedo?") { [weak self] in self?.startWaitingForAnswer() }
+        hud.conferma = true  // i pulsanti compaiono subito, anche mentre Jarvis sta ancora facendo la domanda
+        guard a.voce else {
+            hud.state = .approval
+            approvalTimer?.invalidate()
+            approvalTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: false) { [weak self] _ in
+                self?.resolveApproval(false, reason: "Nessuna risposta entro 5 minuti", ack: "")
+            }
+            return
+        }
+        speaker.speak("\(h), \(a.action). Procedo?") { [weak self] in self?.startWaitingForAnswer(a.id) }
     }
 
-    private func startWaitingForAnswer() {
+    private func startWaitingForAnswer(_ id: UUID) {
+        // Già risolta con i pulsanti mentre Jarvis parlava: niente attesa né tempo limite.
+        guard approvals.first?.id == id else { return }
         awaitingAnswer = true
         hud.state = .approval
         approvalTimer?.invalidate()
@@ -47,6 +69,13 @@ extension AppController {
             self?.resolveApproval(false, reason: "Nessuna risposta vocale entro il tempo limite", ack: "Nessuna risposta: annullo.")
         }
         refreshIdleState()
+    }
+
+    /// Clic su Sì o No nel reattore: vale come la risposta a voce, senza frasi di conferma.
+    func answerApprovalButton(_ sì: Bool) {
+        guard let a = approvals.first else { hud.conferma = false; return }
+        if speaker.isBusy && a.voce { speaker.stop() }
+        resolveApproval(sì, reason: sì ? "Confermato dall'utente con il pulsante Sì" : "L'utente ha premuto No", ack: "")
     }
 
     func answerApproval(_ n: String) {
@@ -61,7 +90,8 @@ extension AppController {
                 reasked = true
                 approvalTimer?.invalidate()
                 awaitingAnswer = false
-                speaker.speak("Sì o no, \(h)?") { [weak self] in self?.startWaitingForAnswer() }
+                let id = approvals.first?.id ?? UUID()
+                speaker.speak("Sì o no, \(h)?") { [weak self] in self?.startWaitingForAnswer(id) }
             }
         }
     }
@@ -69,6 +99,7 @@ extension AppController {
     private func resolveApproval(_ allow: Bool, reason: String, ack: String) {
         approvalTimer?.invalidate()
         awaitingAnswer = false
+        hud.conferma = false
         guard !approvals.isEmpty else { return }
         let a = approvals.removeFirst()
         Log.write("permesso \(allow ? "concesso" : "negato"): \(a.action) — \(reason)")

@@ -33,7 +33,19 @@ final class AppController: NSObject, NSApplicationDelegate {
     var markup = TextRules.MarkupFilter()
     var holdTimer: Timer?       // tiene in coda la voce di Jarvis mentre l'utente detta
     lazy var crew = AgentManager(config: config, workspace: workspace)
-    private var hotKey: HotKey?
+    var hotKey: HotKey?
+    var talkCombo: HotKey.Combo?    // scorciatoia per parlare (⇧⌥Spazio)
+    let audioAltrui = AudioAltrui() // altre app che suonano: modalità musica
+    let alimentazione = Alimentazione() // schermo e corrente: a batteria, Mac a dormire → Jarvis si spegne
+    var energiaTimer: Timer?
+    var micMode = MicMode.normale
+    var micModeRetry: Timer?
+    var micModeWaitSince: Date?     // da quando un cambio di modalità aspetta la fine di una frase
+    var talkHeardAt: Date?          // ultima volta che, durante l'ascolto a scorciatoia, il microfono ha sentito una voce vicina
+    var talkActive = false          // ascolto aperto con la scorciatoia in modalità musica
+    var talkStartedAt = Date.distantPast
+    var talkTimer: Timer?
+    var lastSpokenText = ""         // ultima frase pronunciata da Jarvis (per togliere la sua eco)
     var echoWords: Set<String> = [] // parole che Jarvis sta pronunciando, da non scambiare per l'utente
     var recentSpoken: [Set<String>] = [] // parole delle ultime due frasi avviate: dove può stare l'eco adesso
     var ownVoiceLoggedAt = Date.distantPast
@@ -42,7 +54,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     var sleepTimer: Timer?
     var shuttingDown = false
     var restarts = 0
-    private var greeted = false
+    var greeted = false
     private let launchedAt = Date()
     var turnStartedAt: Date?    // invio della richiesta a Claude: misura dei tempi del turno
     var firstTextLogged = false
@@ -58,7 +70,8 @@ final class AppController: NSObject, NSApplicationDelegate {
     var specTimer: Timer?
     var discardResults = 0      // turni interrotti il cui "result" va ignorato (arriva prima del turno nuovo)
 
-    struct Approval { var id = UUID(); let action: String; let done: (Bool, String) -> Void }
+    /// `voce` false: conferma solo con i pulsanti, senza domanda a voce (sessioni esterne, CanaleEsterno).
+    struct Approval { var id = UUID(); let action: String; var voce = true; let done: (Bool, String) -> Void }
     var approvals: [Approval] = []
     var awaitingAnswer = false
     var approvalTimer: Timer?
@@ -74,13 +87,20 @@ final class AppController: NSObject, NSApplicationDelegate {
         clearGate()
         StatoJarvis.pubblica(attivo: true)
         panel = HUDPanel(model: hud, crew: crew) { [weak self] in self?.orbTapped() }
+        hud.onRisposta = { [weak self] sì in self?.answerApprovalButton(sì) }
         wireCrew()
         showHUD()
         setupStatusItem()
-        hotKey = HotKey { [weak self] in self?.hotKeyPressed() }
+        hotKey = HotKey()
         wireSpeaker()
         wireListener()
         wireSchermo()
+        wireMusica()
+        wireAlimentazione()
+        if config.whisper, let w = Whisper(modelPath: config.whisperModel, vocabulary: Listener.vocabulary) {
+            listener.whisper = w
+            w.start()
+        }
         requestPermissions { [weak self] ok in
             guard let self else { return }
             guard ok else {
@@ -117,8 +137,10 @@ final class AppController: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         StatoJarvis.pubblica(attivo: false)
+        CanaleEsterno.ritira()
         clearGate()
         bridge?.stop()
+        listener.whisper?.stop()
     }
 
     // MARK: avvio
@@ -132,12 +154,15 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     private func startServer() {
+        server.esternoAttivo = config.schermoEsterno
         server.onReady = { [weak self] port in
             self?.port = port
+            if let self, self.config.schermoEsterno { CanaleEsterno.pubblica(porta: port, token: self.server.tokenEsterno) }
             self?.launchClaude()
         }
-        server.onRequest = { [weak self] id, action, _, agentId, done in
-            self?.enqueueApproval(action, agentId: agentId, id: id, done) ?? done(false, "Jarvis non disponibile")
+        server.onRequest = { [weak self] id, action, _, agentId, kind, done in
+            self?.enqueueApproval(action, agentId: agentId, messaggio: kind == "messaggio", id: id, done)
+                ?? done(false, "Jarvis non disponibile")
         }
         server.onCancel = { [weak self] id in self?.dropApproval(id) }
         server.onMCP = { [weak self] req, agentId, reply in
@@ -182,6 +207,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         hud.caption = "Online. Dì «Sveglia Jarvis»."
         NSSound(named: "Purr")?.play()
         listener.resume()
+        applyMicMode()
         // Frasi fisse già scaricate: risveglio e conferme partono senza aspettare la sintesi.
         speaker.prefetch(["Sì, \(h)?", "Sono qui, \(h).", "Annullato.", "Sì o no, \(h)?", "Come desidera.",
                           "Come desidera, \(h).", "Interrotto, \(h).", "Nessuna risposta: annullo.",
@@ -222,12 +248,15 @@ final class AppController: NSObject, NSApplicationDelegate {
         hud.asleep = false
         statusItem?.button?.title = "◉"
         showHUD()
+        applyMicMode() // in chiamata il microfono si apre solo da sveglio
         if let command, !command.isEmpty {
             Log.write("risveglio con richiesta")
             send(command, normalized: TextRules.normalize(command))
         } else {
             Log.write("risveglio")
-            if !wasAwake { hud.caption = ""; speaker.speak("Sì, \(h)?") }
+            // In modalità musica il microfono ascolta solo dopo la scorciatoia: il risveglio apre l'ascolto.
+            if isMusicMode { startTalk(reason: "risveglio") }
+            else if !wasAwake { hud.caption = ""; speaker.speak("Sì, \(h)?") }
         }
         scheduleSleep()
     }
@@ -242,6 +271,7 @@ final class AppController: NSObject, NSApplicationDelegate {
 
     func goToSleep() {
         guard awake, !shuttingDown else { return }
+        if talkActive { endTalk("a riposo") }
         if busy || speaker.isBusy || awaitingAnswer || !approvals.isEmpty { scheduleSleep(); return }
         awake = false
         sleepTimer?.invalidate()
@@ -249,6 +279,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         hud.caption = ""
         hud.asleep = !crew.agents.isEmpty // con agenti al lavoro il reattore resta visibile
         Log.write("a riposo")
+        applyMicMode()
         hideHUD()
     }
 
@@ -291,7 +322,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     /// ⌥⌘J: interrompe se sta parlando o lavorando, altrimenti sveglia o mette a riposo.
-    private func hotKeyPressed() {
+    func hotKeyPressed() {
         guard greeted, !shuttingDown else { return }
         if speaker.isBusy || busy { orbTapped() }
         else if awake { goToSleep() }
@@ -316,9 +347,11 @@ final class AppController: NSObject, NSApplicationDelegate {
         }
     }
 
-    func shutdown() {
+    /// `inSilenzio`: senza saluto (spegnimento per la batteria, a schermo spento).
+    func shutdown(inSilenzio: Bool = false) {
         guard !shuttingDown else { return }
         shuttingDown = true
+        energiaTimer?.invalidate()
         StatoJarvis.pubblica(attivo: false)
         listener.pause()
         for a in approvals { a.done(false, "Jarvis disattivato") }
@@ -330,6 +363,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         bridge?.stop()
         var finished = false
         let quit = { if !finished { finished = true; NSApp.terminate(nil) } }
+        if inSilenzio { quit(); return }
         speaker.speak("Disattivazione in corso. A presto, \(h).") { quit() }
         DispatchQueue.main.asyncAfter(deadline: .now() + 6) { quit() }
     }

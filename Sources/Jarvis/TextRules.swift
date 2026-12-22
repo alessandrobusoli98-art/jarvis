@@ -39,24 +39,44 @@ enum TextRules {
             words.append((normalize(String(text[i..<j])), j))
             i = j
         }
-        guard let v = words.firstIndex(where: { $0.norm.hasPrefix("svegli") }), !atStart || words[..<v].allSatisfy({ ["ok","okay","ehi","hey","allora","jarvis"].contains($0.norm) || isJarvisWord($0.norm) }) else { return nil }
+        guard let v = words.firstIndex(where: { isWakeVerb($0.norm) }), !atStart || words[..<v].allSatisfy({ ["ok","okay","ehi","hey","allora","jarvis"].contains($0.norm) || isJarvisWord($0.norm) }) else { return nil }
         let lo = max(0, v - 1), hi = min(words.count - 1, v + 2)
-        guard let name = (lo...hi).last(where: { isJarvisWord(words[$0].norm) }) else { return nil }
+        // Nome spezzato in due parole dal riconoscimento ("Jar vis", "Giar vis"): vale la seconda come fine del nome.
+        var name: Int?
+        if v + 2 < words.count, !isNameCall(words[v + 1].norm), nameVariants.contains(words[v + 1].norm + words[v + 2].norm) { name = v + 2 }
+        if name == nil { name = (lo...hi).last(where: { isJarvisWord(words[$0].norm) || wakeOnlyNames.contains(words[$0].norm) }) }
+        guard let name else { return nil }
         let rest = text[words[max(name, v)].end...]
         return String(rest.drop(while: { !$0.isLetter && !$0.isNumber })).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// "Sveglia", "svegliati" e come li scrive il riconoscimento: in italiano la s davanti a v suona [z], e Whisper
+    /// sulle frasi brevi scrive "Zveglia", "Zviglia" (registro 19/12: tre richiami persi così).
+    static func isWakeVerb(_ w: String) -> Bool {
+        ["svegli", "zvegli", "svigli", "zvigli", "sviegli", "zviegli", "sbegli", "zbegli", "svelli", "zvelli"].contains { w.hasPrefix($0) }
+    }
+
     static func isJarvisWord(_ w: String) -> Bool {
-        ["jarvis", "jarvi", "giarvis", "jervis", "gervis", "jarvas", "garvis", "jarbis", "giarvi"].contains(w)
+        nameVariants.contains(w)
             || (w.count >= 5 && (w.contains("arvi") || w.contains("ervi")))
             || shortNames.contains(w) || wakeOnlyShortNames.contains(w)
     }
 
+    /// Come il riconoscimento italiano scrive "Jarvis" (Apple e Whisper): forme che non sono parole italiane.
+    static let nameVariants: Set<String> = [
+        "jarvis", "jarvi", "jarviss", "jarvys", "jarvy", "jarves", "jarvas", "jarvus", "jarvish", "jarviz", "jarvix",
+        "jarbis", "jarbi", "jarfis", "jarwis", "javis", "jervis", "jervi", "jarvais",
+        "giarvis", "giarvi", "giarviss", "giarves", "giarbis", "giarfis", "giavis", "gervis", "garvis",
+        "djarvis", "dgiarvis", "charvis", "ciarvis", "yarvis", "iarvis", "sciarvis", "tjarvis",
+    ]
+
     /// "J" (detto "gei"): l'utente lo usa come "Jarvis" dal 2026-12-11. Il riconoscimento italiano lo scrive
     /// J, Jay, Gei, Jei… Solo forme che in italiano non sono parole comuni, così non scatta nel parlato normale.
-    static let shortNames: Set<String> = ["j", "jay", "jey", "jei", "gei", "gey"]
+    static let shortNames: Set<String> = ["j", "jay", "jey", "jei", "gei", "gey", "djay", "djei"]
     /// Forme ambigue ("gay", "g"), valide solo accanto a "sveglia": da sole sono parole qualsiasi.
-    private static let wakeOnlyShortNames: Set<String> = ["gay", "g"]
+    private static let wakeOnlyShortNames: Set<String> = ["gay", "g", "ja", "jar", "jarv", "jai", "jae", "gee", "ge", "dj", "jj"]
+    /// Nomi veri che il riconoscimento mette al posto di "Jarvis": valgono solo accanto a "sveglia".
+    private static let wakeOnlyNames: Set<String> = ["travis", "davis", "gervais", "jarvik", "jarvin", "garvin", "service", "servis"]
 
     /// Sostituisce "J" e le varianti strette del nome con "jarvis", per le frasi fatte ("spegni J", "J stop").
     static func unifyName(_ n: String) -> String {
@@ -98,6 +118,67 @@ enum TextRules {
 
     static func words(_ s: String) -> [String] { normalize(s).split(separator: " ").map(String.init) }
 
+    // MARK: inizio della frase e trascrizione definitiva
+
+    /// Parole iniziali da togliere perché sono l'eco delle ultime parole dette da Jarvis: quante delle prime
+    /// parole di `heard` coincidono con la fine di `spokenTail` (l'utente parla subito dopo, o sopra, la sua coda).
+    /// Conta solo una corrispondenza con la fine esatta: "nuova scheda" dopo "…ne apro una nuova o passo a
+    /// un'altra?" resta intera.
+    static func echoTailCount(heard: [String], spokenTail: [String]) -> Int {
+        let tail = Array(spokenTail.suffix(6))
+        var best = 0
+        for k in stride(from: min(heard.count, tail.count), through: 1, by: -1)
+        where Array(heard.prefix(k)) == Array(tail.suffix(k)) {
+            best = k
+            break
+        }
+        // Una sola parola comune ("sì", "no") può essere la risposta dell'utente: si toglie solo se lunga.
+        if best == 1, heard[0].count < 4 { return 0 }
+        return best
+    }
+
+    /// Toglie le prime `n` parole (contate come `words`) mantenendo maiuscole e punteggiatura del resto.
+    static func dropLeadingWords(_ text: String, _ n: Int) -> String {
+        guard n > 0 else { return text }
+        var dropped = 0
+        var out: [Substring] = []
+        for token in text.split(separator: " ") {
+            if dropped < n {
+                dropped += words(String(token)).count
+                continue
+            }
+            out.append(token)
+        }
+        guard let first = out.first else { return "" }
+        var r = out.joined(separator: " ")
+        if let c = first.first, c.isLowercase { r = c.uppercased() + r.dropFirst() }
+        return r
+    }
+
+    /// Frasi che Whisper inventa sul silenzio o sul rumore.
+    static let whisperHallucinations = ["sottotitoli", "amara org", "grazie per la visione", "iscriviti al canale",
+                                        "a cura di", "qtss", "grazie a tutti per l ascolto"]
+
+    /// Il testo di Whisper vale più di quello di Apple, purché parli della stessa frase.
+    static func preferWhisper(apple: String, whisper: String) -> Bool {
+        let w = words(whisper), a = words(apple)
+        guard !w.isEmpty else { return false }
+        // Richiamo ("sveglia Jarvis") capito da Apple e non da Whisper: resta Apple. Sulle frasi di una o due parole
+        // Whisper inventa ("Zvillagy", "Zviede Jarvis" per "Sveglia J", "Sveglia Jarvis": registro 19/12) e il suo
+        // testo, preso a occhi chiusi, lasciava Jarvis a riposo.
+        if wakeCommand(apple) != nil && wakeCommand(whisper) == nil { return false }
+        // Stesso discorso per il nome detto da solo o in una frase brevissima ("Grande J" → "Grande G").
+        if a.count <= 3, a.contains(where: isNameCall), !w.contains(where: isNameCall) { return false }
+        let wn = w.joined(separator: " "), an = a.joined(separator: " ")
+        if whisperHallucinations.contains(where: { wn.contains($0) && !an.contains($0) }) { return false }
+        guard !a.isEmpty else { return w.count <= 6 }
+        if w.count > a.count * 2 + 4 { return false } // ha aggiunto troppo: probabile invenzione
+        var pool = a.reduce(into: [String: Int]()) { $0[$1, default: 0] += 1 }
+        var common = 0
+        for x in w where (pool[x] ?? 0) > 0 { common += 1; pool[x]! -= 1 }
+        return a.count < 3 || Double(common) / Double(max(a.count, w.count)) >= 0.34
+    }
+
     /// Una parola di stop, oppure tre parole estranee tra le ultime cinque.
     static func isBargeIn(heard: String, spoken: Set<String>) -> Bool {
         let tail = words(heard).suffix(5)
@@ -107,8 +188,23 @@ enum TextRules {
 
     /// Il nome detto per chiamarlo: varianti strette (isJarvisWord accetta anche "servizio", "osservi"…), più "J".
     static func isNameCall(_ w: String) -> Bool {
-        ["jarvis", "jarvi", "giarvis", "giarvi", "jervis", "gervis", "jarvas", "garvis", "jarbis", "giarbis"].contains(w)
-            || w.hasPrefix("jarv") || w.hasPrefix("giarv") || shortNames.contains(w)
+        nameVariants.contains(w) || w.hasPrefix("jarv") || w.hasPrefix("giarv") || shortNames.contains(w)
+    }
+
+    /// Il nome per intero, senza "J" e simili.
+    static func isFullName(_ w: String) -> Bool { isNameCall(w) && !shortNames.contains(w) }
+
+    /// A riposo: il nome detto da solo, anche ripetuto o con "ehi" davanti, o seguito da "ci sei", "mi senti".
+    /// Tutta la frase deve essere il richiamo: "ho provato Jarvis ieri" e "Jarvis funziona bene" non svegliano.
+    /// "E Jarvis" è come viene trascritto "Ehi Jarvis".
+    /// "J" è troppo breve per valere da solo: serve "ehi J" (oppure "sveglia J").
+    static func isNameOnlyCall(_ text: String) -> Bool {
+        var w = words(text)
+        let hail = w.first.map { ["ehi", "hey", "ei", "hei"].contains($0) } ?? false
+        if hail || ["ok", "okay", "oh", "e", "eh"].contains(w.first ?? "") { w.removeFirst() }
+        let names = w.prefix(while: isNameCall)
+        guard (1...5).contains(names.count), names.contains(where: isFullName) || (hail && names.count == 1) else { return false }
+        return ["", "ci sei", "mi senti", "sei li", "sei sveglio"].contains(w.dropFirst(names.count).joined(separator: " "))
     }
 
     /// Richiamo mentre Jarvis parla: una delle `keywords` ("jarvis", "basta", "fermati") tra le ultime parole sentite
@@ -269,7 +365,7 @@ enum TextRules {
     /// Secondi di silenzio dopo i quali la frase si chiude. La pausa lunga (`base`, scelta dall'utente per avere
     /// il tempo di pensare) resta per il parlato libero; si chiude prima solo quando la frase è chiaramente finita:
     /// un sì o un no atteso, "sveglia Jarvis" da solo, un comando breve e chiuso, una domanda compiuta.
-    static func silenceWait(for text: String, base: Double, expectingAnswer: Bool) -> Double {
+    static func silenceWait(for text: String, base: Double, expectingAnswer: Bool, awaitingWake: Bool = false) -> Double {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return base }
         if isUnfinished(t) { return base * 1.8 }
@@ -278,6 +374,7 @@ enum TextRules {
         // "Adesso", "No aspetta", "Ok quindi": solo un attacco, il resto deve ancora arrivare (registro 13/12 20:31).
         if !expectingAnswer && isOpenerOnly(n) { return base * 1.8 }
         if expectingAnswer && count <= 4 && parseYesNo(n) != nil { return min(base, 0.8) }
+        if awaitingWake && isNameOnlyCall(t) { return min(base, 1.2) }
         if wakeCommand(t) == "" && count <= 4 { return min(base, 1.2) }
         if count <= 3 && (isStop(n) || isSleepRequest(n) || isStandbyRequest(n) || quickReplies.contains(n)) { return min(base, 1.2) }
         if t.hasSuffix("?") && count >= 3 { return min(base, 2.0) }

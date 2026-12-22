@@ -24,6 +24,10 @@ enum SchermoMCP {
                 "type": "object",
                 "properties": [
                     "app": ["type": "string", "description": "Nome o bundle id dell'app da leggere. Predefinita: quella in primo piano."],
+                    "dietro": [
+                        "type": "boolean",
+                        "description": "Fotografa solo le finestre dell'app, anche se coperte da quelle dell'utente (la avvia in secondo piano se è chiusa). Vuole app. Predefinito: true per le sessioni esterne con app indicata, altrimenti false.",
+                    ],
                 ],
             ] as [String: Any],
         ],
@@ -43,7 +47,8 @@ enum SchermoMCP {
                 open "Safari"       apre o porta davanti un'app, una cartella o un indirizzo web
                 wait 500            aspetta in millisecondi (massimo 10000)
                 Al primo errore si ferma e lo dice. Le azioni irreversibili (inviare, eliminare, pagare, inserire una \
-                password) chiedono da sole un sì a voce all'utente: tu non chiederlo. Se il risultato dice NON eseguito, \
+                password) chiedono da sole un sì all'utente (a voce o con i pulsanti Sì / \
+                No sul reattore di Jarvis): tu non chiederlo. Se il risultato dice NON eseguito, \
                 l'utente ha detto no: non riprovare per altre vie. L'utente ferma tutto premendo Esc due volte.
                 """,
             "inputSchema": [
@@ -52,8 +57,8 @@ enum SchermoMCP {
                     "comandi": ["type": "string", "description": "Una o più righe di comando."],
                     "app": ["type": "string", "description": "App su cui agire (nome o bundle id). Predefinita: quella dell'ultima immagine."],
                     "modo": [
-                        "type": "string", "enum": ["sfondo", "mouse"],
-                        "description": "sfondo (predefinito): agisce dentro l'app senza spostare il puntatore né rubare la tastiera all'utente. mouse: mouse e tastiera veri, per trascinamenti, tele, giochi o pagine che ignorano l'accessibilità.",
+                        "type": "string", "enum": ["sfondo", "mouse", "dietro"],
+                        "description": "sfondo: agisce dentro l'app senza spostare il puntatore né rubare la tastiera all'utente. dietro: come sfondo, ma sull'app anche se è coperta dalle finestre dell'utente, che continua a lavorare davanti; open apre indirizzi e app senza portarli davanti; vuole app. mouse: mouse e tastiera veri, per trascinamenti, tele, giochi o pagine che ignorano l'accessibilità (la finestra deve essere davanti). Predefinito: dietro per le sessioni esterne con app indicata, altrimenti sfondo.",
                     ],
                     "guarda_dopo": ["type": "boolean", "description": "Restituisce la nuova immagine dopo i comandi (predefinito true)."],
                 ],
@@ -88,13 +93,18 @@ enum SchermoMCP {
             let fine: (Schermo.Risposta) -> Void = { r in ok(risultato(r)) }
             switch nome {
             case "guarda":
-                schermo.guarda(app: arg["app"] as? String, completion: fine)
+                // Sessioni esterne: con un'app indicata si lavora dietro le finestre dell'utente, salvo dietro=false.
+                let app = arg["app"] as? String
+                let dietro = (arg["dietro"] as? Bool) ?? (CanaleEsterno.èEsterno(agente) && app != nil)
+                schermo.guarda(app: app, dietro: dietro, completion: fine)
             case "agisci":
                 guard let comandi = arg["comandi"] as? String, !comandi.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                     ok(risultato(Schermo.Risposta(testo: "Manca il parametro comandi.", errore: true)))
                     return
                 }
-                schermo.agisci(comandi: comandi, app: arg["app"] as? String, mouse: (arg["modo"] as? String) == "mouse",
+                let app = arg["app"] as? String, modo = arg["modo"] as? String
+                let dietro = modo == "dietro" || (modo == nil && CanaleEsterno.èEsterno(agente) && app != nil)
+                schermo.agisci(comandi: comandi, app: app, mouse: modo == "mouse", dietro: dietro,
                                guardaDopo: arg["guarda_dopo"] as? Bool ?? true, agente: agente, completion: fine)
             default:
                 ko(-32602, "Strumento sconosciuto: \(nome)")

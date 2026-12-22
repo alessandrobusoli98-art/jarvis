@@ -105,18 +105,63 @@ struct Chip: View {
 }
 
 struct GlassButton: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { Surface(configuration: configuration) }
+
+    private struct Surface: View {
+        let configuration: Configuration
+        @State private var hovering = false
+        var body: some View {
+            configuration.label
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(Palette.text)
+                .padding(.horizontal, 11).padding(.vertical, 5)
+                .background(Capsule().fill(Color.white.opacity(configuration.isPressed ? 0.2 : hovering ? 0.15 : 0.08)))
+                .overlay(Capsule().stroke(Color.white.opacity(hovering ? 0.3 : 0.14), lineWidth: 0.8))
+                .contentShape(Capsule())
+                .clickable($hovering)
+        }
+    }
+}
+
+/// Riquadro o riga cliccabile: al passaggio del mouse si accende nel suo colore e il puntatore diventa la mano.
+struct SelectorStyle: ButtonStyle {
+    let color: Color
+    let radius: CGFloat
+    /// Le righe degli elenchi si illuminano senza sollevarsi.
+    var lifts = true
+
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 11.5, weight: .medium))
-            .foregroundStyle(Palette.text)
-            .padding(.horizontal, 11).padding(.vertical, 5)
-            .background(Capsule().fill(Color.white.opacity(configuration.isPressed ? 0.16 : 0.08)))
-            .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 0.8))
-            .contentShape(Capsule())
+        Surface(configuration: configuration, color: color, radius: radius, lifts: lifts)
+    }
+
+    private struct Surface: View {
+        let configuration: Configuration
+        let color: Color
+        let radius: CGFloat
+        let lifts: Bool
+        @State private var hovering = false
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+        var body: some View {
+            let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+            configuration.label
+                .background(shape.fill(color.opacity(configuration.isPressed ? 0.2 : hovering ? 0.12 : 0)))
+                .overlay(shape.stroke(color.opacity(hovering ? 0.6 : 0), lineWidth: 1))
+                .shadow(color: color.opacity(hovering && lifts ? 0.3 : 0), radius: 12)
+                .scaleEffect(reduceMotion || !lifts ? 1 : configuration.isPressed ? 0.985 : hovering ? 1.015 : 1)
+                .contentShape(shape)
+                .clickable($hovering)
+        }
     }
 }
 
 extension View {
+    /// Segue il passaggio del mouse e, da macOS 15, mostra la mano.
+    @ViewBuilder func clickable(_ hovering: Binding<Bool>) -> some View {
+        let tracked = onHover { inside in withAnimation(.easeOut(duration: 0.15)) { hovering.wrappedValue = inside } }
+        if #available(macOS 15.0, *) { tracked.pointerStyle(.link) } else { tracked }
+    }
+
     func glassCard(radius: CGFloat, accent: Color? = nil) -> some View {
         background(
             RoundedRectangle(cornerRadius: radius, style: .continuous)

@@ -14,6 +14,7 @@ extension AppController {
                     self.bargedIn = false; self.listener.reset(); self.listener.resume()
                     self.startSpeakingChecks()
                 }
+                self.lastSpokenText = self.speaker.currentText
                 let said = Set(TextRules.words(self.speaker.currentText))
                 self.echoWords.formUnion(said)
                 self.recentSpoken.append(said)
@@ -51,11 +52,17 @@ extension AppController {
         guard !shuttingDown, hud.state != .error || bridge != nil else { return }
         if specText != nil { listener.resume(); return } // risposta in anticipo: l'utente è ancora "in ascolto"
         guard !speaker.isBusy else { return }
-        if hud.state == .speaking && !bargedIn { listener.reset() } // scarta l'eco della propria voce
+        // Scarta l'eco della propria voce, ma tiene gli ultimi istanti: l'utente comincia spesso a parlare sulla
+        // coda di Jarvis e la sua prima parola andava persa (registro 16/12: «La scheda» per «Nuova scheda»).
+        if hud.state == .speaking && !bargedIn {
+            listener.reset(keepLast: config.preRollSeconds, echoTail: TextRules.words(lastSpokenText))
+        }
         listener.resume()
         if awaitingAnswer { hud.state = .approval }
         else if busy { hud.state = .thinking }
         else { hud.state = .listening }
+        applyMicMode()
+        reopenTalkIfAsked()
     }
 
     func receive(_ text: String) {

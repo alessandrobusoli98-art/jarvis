@@ -9,24 +9,26 @@ struct ReviewItem: Identifiable, Hashable {
     let tag: String
     let text: String
     let date: Date
+    /// Compito da cui viene il punto (assente per i punti sollevati dalla verifica finale).
+    var agentId: String? = nil
     var id: String { key }
 }
 
 extension BatchReport {
     /// Punti da rivedere (stessa logica del resoconto): compiti falliti, punti segnalati, verifiche non superate.
     var reviewItems: [ReviewItem] {
-        var out: [(String, String)] = []
+        var out: [(String, String, String?)] = []
         let agents = self.agents.filter { $0.status != .cancelled }
         for a in agents {
-            if a.status == .failed { out.append((a.title, "Non portato a termine: \(a.report?.sintesi ?? "")")) }
-            for p in a.report?.daRivedere ?? [] { out.append((a.title, p)) }
+            if a.status == .failed { out.append((a.title, "Non portato a termine: \(a.report?.sintesi ?? "")", a.id)) }
+            for p in a.report?.daRivedere ?? [] { out.append((a.title, p, a.id)) }
             if let c = verification?.verifiche.first(where: { $0.id == a.id }), !c.verificato {
-                out.append((a.title, "Verifica non superata: \(c.nota)"))
+                out.append((a.title, "Verifica non superata: \(c.nota)", a.id))
             }
         }
-        for p in verification?.daRivedere ?? [] { out.append(("Verifica", p)) }
+        for p in verification?.daRivedere ?? [] { out.append(("Verifica", p, nil)) }
         let stamp = Int(endedAt.timeIntervalSince1970)
-        return out.map { ReviewItem(key: "\(stamp)|\($0.0)|\($0.1)", tag: $0.0, text: $0.1, date: endedAt) }
+        return out.map { ReviewItem(key: "\(stamp)|\($0.0)|\($0.1)", tag: $0.0, text: $0.1, date: endedAt, agentId: $0.2) }
     }
 
     var headline: String {
@@ -60,12 +62,14 @@ final class DashboardModel: ObservableObject {
                         "/Volumes/Extreme SSD/projects"]
     private static let reviewedURL = JarvisConfig.dir.appendingPathComponent("rivisti.json")
 
-    /// Punti ancora da rivedere degli ultimi 7 giorni (i più vecchi escono da soli dall'elenco).
-    var openReview: [ReviewItem] {
+    /// Punti degli ultimi 7 giorni, già rivisti compresi (i più vecchi escono da soli dall'elenco).
+    var recentReview: [ReviewItem] {
         let since = Date().addingTimeInterval(-7 * 86400)
-        return reports.filter { $0.report.endedAt >= since }.flatMap { $0.report.reviewItems }.filter { !reviewed.contains($0.key) }
+        return reports.filter { $0.report.endedAt >= since }.flatMap { $0.report.reviewItems }
     }
 
+    /// Quelli ancora da rivedere.
+    var openReview: [ReviewItem] { recentReview.filter { !reviewed.contains($0.key) } }
 
     func toggleReviewed(_ item: ReviewItem) {
         let remove = reviewed.contains(item.key)
@@ -74,8 +78,8 @@ final class DashboardModel: ObservableObject {
         }
     }
 
-    func markAllReviewed() {
-        let keys = openReview.map(\.key)
+    func markReviewed(_ items: [ReviewItem]) {
+        let keys = items.map(\.key)
         updateReviewed { $0.formUnion(keys) }
     }
 
@@ -230,13 +234,25 @@ final class DashboardModel: ObservableObject {
 
 // MARK: vista
 
-/// Centro di controllo: in alto lo stato, a sinistra il lavoro (agenti dal vivo e resoconto scelto),
-/// a destra le cose da fare (punti da rivedere), le sessioni Claude Code e lo storico dei resoconti.
+/// Centro di controllo: in alto lo stato, sotto il lavoro (agenti dal vivo e resoconto scelto) su una sola colonna.
+/// Gli elenchi compaiono solo a richiesta: un clic su un riquadro apre il pannello di quella categoria.
 struct DashboardRoot: View {
     let initial: BatchReport?
     let crew: AgentManager?
     @StateObject private var model = DashboardModel()
     @State private var selected: URL?
+    @State private var panel: ControlPanelKind?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// Oltre questa larghezza le righe diventano troppo lunghe: la colonna resta centrata.
+    private static let columnWidth: CGFloat = 1080
+
+    /// `panel` si può impostare per aprire subito un elenco.
+    init(initial: BatchReport?, crew: AgentManager?, panel: ControlPanelKind? = nil) {
+        self.initial = initial
+        self.crew = crew
+        _panel = State(initialValue: panel)
+    }
 
     private var report: BatchReport? {
         if let selected, let r = model.reports.first(where: { $0.url == selected }) { return r.report }
@@ -245,23 +261,38 @@ struct DashboardRoot: View {
 
     var body: some View {
         GeometryReader { geo in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
-                    TopBar(model: model, crew: crew)
-                    if geo.size.width >= 1040 {
-                        HStack(alignment: .top, spacing: 20) {
-                            main.frame(maxWidth: .infinity, alignment: .topLeading)
-                            side.frame(width: 340)
-                        }
-                    } else {
-                        VStack(alignment: .leading, spacing: 20) { main; side }
+            ZStack {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 28) {
+                        TopBar(model: model, crew: crew, open: open)
+                        main
                     }
+                    .frame(maxWidth: Self.columnWidth, alignment: .leading)
+                    .padding(.horizontal, 32)
+                    .padding(.top, 40)
+                    .padding(.bottom, 32)
+                    .frame(maxWidth: .infinity)
                 }
-                .padding(.horizontal, 32)
-                .padding(.top, 40)
-                .padding(.bottom, 32)
+                .scrollIndicators(.hidden)
+                .allowsHitTesting(panel == nil)
+                .accessibilityHidden(panel != nil)
+
+                if let panel {
+                    Button(action: close) { Color.black.opacity(0.5).contentShape(Rectangle()) }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Chiudi l'elenco")
+                        .ignoresSafeArea()
+                        .transition(.opacity)
+                    ControlPanel(kind: panel, model: model, report: report, close: close) { url in
+                        selected = url
+                        close()
+                    }
+                    .id(panel)
+                    .frame(maxWidth: min(780, geo.size.width - 64), maxHeight: max(320, geo.size.height - 96))
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.97)))
+                }
             }
-            .scrollIndicators(.hidden)
+            .frame(width: geo.size.width, height: geo.size.height)
         }
         .task {
             model.loadReports()
@@ -273,24 +304,25 @@ struct DashboardRoot: View {
         }
     }
 
+    private func open(_ kind: ControlPanelKind) {
+        withAnimation(.spring(duration: 0.28)) { panel = kind }
+    }
+
+    private func close() {
+        withAnimation(.easeOut(duration: 0.18)) { panel = nil }
+    }
+
     @ViewBuilder private var main: some View {
         VStack(alignment: .leading, spacing: 26) {
             if let crew { LiveIfWorking(crew: crew) }
             if let report {
-                ReportSummary(report: report, isLatest: report.endedAt == model.reports.first?.report.endedAt)
+                ReportSummary(report: report, model: model,
+                              isLatest: report.endedAt >= (model.reports.first?.report.endedAt ?? .distantPast), open: open)
                     .id(report.endedAt)
             } else {
                 EmptyCard(icon: "sparkles", title: "Nessun resoconto ancora",
                           text: "Chiedi a Jarvis di fare qualcosa: qui vedrai gli agenti al lavoro e, a fine giro, il resoconto.")
             }
-        }
-    }
-
-    private var side: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            SessionsCard(model: model)
-            ReviewCard(model: model)
-            HistoryCard(model: model, selected: $selected, current: report?.endedAt)
         }
     }
 }
@@ -305,6 +337,7 @@ private struct LiveIfWorking: View {
 private struct TopBar: View {
     @ObservedObject var model: DashboardModel
     let crew: AgentManager?
+    let open: (ControlPanelKind) -> Void
 
     private var greeting: String {
         let h = Calendar.current.component(.hour, from: Date())
@@ -316,6 +349,18 @@ private struct TopBar: View {
     }
 
     var body: some View {
+        // Nella finestra stretta i riquadri vanno sotto il saluto.
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: 18) {
+                title
+                Spacer(minLength: 12)
+                stats
+            }
+            VStack(alignment: .leading, spacing: 18) { title; stats }
+        }
+    }
+
+    private var title: some View {
         HStack(alignment: .center, spacing: 18) {
             ReactorBadge()
             VStack(alignment: .leading, spacing: 5) {
@@ -325,10 +370,22 @@ private struct TopBar: View {
                 Text(greeting).font(.system(size: 24, weight: .semibold)).foregroundStyle(Palette.text)
                 Text(date).font(.system(size: 12)).foregroundStyle(Palette.muted)
             }
-            Spacer(minLength: 12)
+            .fixedSize()
+        }
+    }
+
+    private var stats: some View {
+        let sessions = model.sessions.filter(\.active).count
+        let review = model.openReview.count
+        let reviewColor = review == 0 ? Palette.green : Palette.amber
+        return HStack(spacing: 14) {
             if let crew { WorkingStat(crew: crew) }
-            MiniStat(value: "\(model.sessions.filter(\.active).count)", label: "SESSIONI ATTIVE", color: Palette.violet)
-            MiniStat(value: "\(model.openReview.count)", label: "DA RIVEDERE", color: model.openReview.isEmpty ? Palette.green : Palette.amber)
+            Button { open(.sessions) } label: { MiniStat(value: "\(sessions)", label: "SESSIONI ATTIVE", color: Palette.violet, opens: true) }
+                .buttonStyle(SelectorStyle(color: Palette.violet, radius: 14))
+                .help("Mostra le sessioni Claude Code")
+            Button { open(.review) } label: { MiniStat(value: "\(review)", label: "DA RIVEDERE", color: reviewColor, opens: true) }
+                .buttonStyle(SelectorStyle(color: reviewColor, radius: 14))
+                .help("Mostra i punti da rivedere degli ultimi 7 giorni")
         }
     }
 }
@@ -345,34 +402,20 @@ private struct MiniStat: View {
     let value: String
     let label: String
     let color: Color
+    /// Il riquadro apre un elenco: lo segnala una freccia accanto all'etichetta.
+    var opens = false
     var body: some View {
         VStack(alignment: .trailing, spacing: 3) {
             Text(value).font(.system(size: 24, weight: .semibold, design: .rounded)).foregroundStyle(color)
                 .shadow(color: color.opacity(0.45), radius: 8)
-            Text(label).font(.system(size: 9, weight: .semibold, design: .monospaced)).tracking(1.4).foregroundStyle(Palette.muted)
+            HStack(spacing: 5) {
+                Text(label).font(.system(size: 9, weight: .semibold, design: .monospaced)).tracking(1.4).lineLimit(1).fixedSize()
+                if opens { Image(systemName: "chevron.right").font(.system(size: 7.5, weight: .bold)) }
+            }
+            .foregroundStyle(Palette.muted)
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
         .glassCard(radius: 14)
-    }
-}
-
-private struct CardTitle: View {
-    let icon: String
-    let title: String
-    let color: Color
-    var count: Int? = nil
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: icon).foregroundStyle(color)
-            Text(title.uppercased()).font(.system(size: 11, weight: .semibold, design: .monospaced)).tracking(1.8)
-                .foregroundStyle(Palette.text)
-            Spacer()
-            if let count {
-                Text("\(count)").font(.system(size: 11, weight: .semibold, design: .monospaced)).foregroundStyle(color)
-                    .padding(.horizontal, 7).padding(.vertical, 2)
-                    .background(Capsule().fill(color.opacity(0.14)))
-            }
-        }
     }
 }
 
@@ -394,153 +437,15 @@ private struct EmptyCard: View {
     }
 }
 
-/// Tutti i punti da rivedere degli ultimi resoconti, in un solo elenco da spuntare.
-private struct ReviewCard: View {
-    @ObservedObject var model: DashboardModel
-
-    var body: some View {
-        let items = model.openReview
-        VStack(alignment: .leading, spacing: 12) {
-            CardTitle(icon: "checklist", title: "Da rivedere", color: items.isEmpty ? Palette.green : Palette.amber, count: items.count)
-            if items.isEmpty {
-                Text("Tutto rivisto. Niente in sospeso.").font(.system(size: 12.5)).foregroundStyle(Palette.muted)
-            }
-            ForEach(items.prefix(5)) { item in
-                Button { withAnimation(.easeOut(duration: 0.2)) { model.toggleReviewed(item) } } label: {
-                    HStack(alignment: .firstTextBaseline, spacing: 9) {
-                        Image(systemName: "circle").font(.system(size: 12)).foregroundStyle(Palette.amber)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(item.tag.uppercased()).font(.system(size: 9, weight: .semibold, design: .monospaced)).tracking(1.1)
-                                .foregroundStyle(Palette.amber.opacity(0.8))
-                            Text(item.text).font(.system(size: 12.5)).foregroundStyle(Palette.text)
-                                .multilineTextAlignment(.leading).lineLimit(3)
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help(item.text + "\n\nClic: segna come rivisto")
-            }
-            if items.count > 5 {
-                Text("e altri \(items.count - 5)…").font(.system(size: 11.5)).foregroundStyle(Palette.muted)
-            }
-            if items.count > 1 {
-                Button("Segna tutto come rivisto") { withAnimation(.easeOut(duration: 0.2)) { model.markAllReviewed() } }
-                    .buttonStyle(GlassButton())
-            }
-        }
-        .padding(18)
-        .glassCard(radius: 18, accent: Palette.amber)
-    }
-}
-
-/// Sessioni Claude Code nei progetti: attive (anche dall'iPhone) e salvate, da riprendere in Terminale.
-private struct SessionsCard: View {
-    @ObservedObject var model: DashboardModel
-
-    private static let when: RelativeDateTimeFormatter = {
-        let f = RelativeDateTimeFormatter(); f.locale = Locale(identifier: "it_IT"); f.unitsStyle = .short; return f
-    }()
-
-    static func stateLabel(_ s: String) -> String {
-        switch s {
-        case "running", "busy": return "al lavoro"
-        case "idle": return "in attesa"
-        case "blocked": return "aspetta te"
-        case "done": return "finita"
-        default: return s
-        }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            CardTitle(icon: "terminal", title: "Sessioni Claude Code", color: Palette.violet,
-                      count: model.sessions.filter(\.active).count)
-            if model.sessions.isEmpty {
-                Text("Nessuna sessione nei progetti.").font(.system(size: 12.5)).foregroundStyle(Palette.muted)
-            }
-            ForEach(model.sessions.prefix(6)) { s in
-                HStack(alignment: .center, spacing: 10) {
-                    PulseDot(color: s.active ? (s.state == "running" || s.state == "busy" ? Palette.cyan : Palette.green) : Palette.muted,
-                             active: s.state == "running" || s.state == "busy")
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(s.title).font(.system(size: 12.5, weight: .medium)).foregroundStyle(Palette.text).lineLimit(1)
-                        Text("\(s.project) · \(s.active ? Self.stateLabel(s.state) : Self.when.localizedString(for: s.date, relativeTo: Date()))")
-                            .font(.system(size: 10.5, design: .monospaced)).foregroundStyle(Palette.muted).lineLimit(1)
-                    }
-                    Spacer(minLength: 4)
-                    // Le sessioni aperte in un terminale sono già sullo schermo: riprenderle ne farebbe una copia.
-                    if s.bgId != nil || !s.active {
-                        Button(s.bgId != nil ? "Apri" : "Riprendi") {
-                            if let id = s.bgId { Terminal.attach(id: id) } else { Terminal.resume(sessionId: s.sessionId, cwd: s.cwd) }
-                        }
-                        .buttonStyle(GlassButton())
-                    }
-                }
-            }
-        }
-        .padding(18)
-        .glassCard(radius: 18, accent: Palette.violet)
-    }
-}
-
-/// Resoconti passati: un clic li mostra a sinistra.
-private struct HistoryCard: View {
-    @ObservedObject var model: DashboardModel
-    @Binding var selected: URL?
-    let current: Date?
-
-    private static let fmt: DateFormatter = {
-        let f = DateFormatter(); f.locale = Locale(identifier: "it_IT"); f.dateFormat = "EEE d MMM · HH:mm"; return f
-    }()
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            CardTitle(icon: "clock.arrow.circlepath", title: "Storico resoconti", color: Palette.cyan, count: model.reports.count)
-            ForEach(model.reports, id: \.url) { entry in
-                let r = entry.report
-                let isCurrent = r.endedAt == current
-                let review = r.reviewItems.filter { !model.reviewed.contains($0.key) }.count
-                Button { withAnimation(.easeOut(duration: 0.2)) { selected = entry.url } } label: {
-                    HStack(spacing: 10) {
-                        Circle().fill(isCurrent ? Palette.cyan : Color.white.opacity(0.2)).frame(width: 6, height: 6)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(Self.fmt.string(from: r.endedAt).capitalized)
-                                .font(.system(size: 10.5, design: .monospaced)).foregroundStyle(Palette.muted)
-                            Text(r.headline).font(.system(size: 12)).foregroundStyle(Palette.text.opacity(isCurrent ? 1 : 0.8))
-                                .lineLimit(1)
-                        }
-                        Spacer(minLength: 4)
-                        if review > 0 { Chip(text: "\(review)", color: Palette.amber) }
-                    }
-                    .padding(.vertical, 4).padding(.horizontal, 6)
-                    .background(RoundedRectangle(cornerRadius: 9).fill(isCurrent ? Palette.cyan.opacity(0.08) : .clear))
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
-            if model.reports.isEmpty {
-                Text("Ancora nessun resoconto salvato.").font(.system(size: 12.5)).foregroundStyle(Palette.muted)
-            }
-        }
-        .padding(18)
-        .glassCard(radius: 18, accent: Palette.cyan)
-    }
-}
-
-/// Resoconto essenziale: sintesi, quattro numeri, un compito per riga (espandibile) e, a richiesta, cosa approfondire.
+/// Resoconto essenziale: sintesi, quattro riquadri cliccabili e un compito per riga (espandibile).
 private struct ReportSummary: View {
     let report: BatchReport
+    @ObservedObject var model: DashboardModel
     let isLatest: Bool
+    let open: (ControlPanelKind) -> Void
     @State private var expanded: Set<String> = []
-    @State private var showDeepen = false
 
     private var agents: [AgentState] { report.agents.filter { $0.status != .cancelled } }
-    private var deepen: [(String, String)] {
-        agents.flatMap { a in (a.report?.daApprofondire ?? []).map { (a.title, $0) } }
-            + (report.verification?.daApprofondire ?? []).map { ("Verifica", $0) }
-    }
     private var meta: String {
         let f = DateFormatter(); f.locale = Locale(identifier: "it_IT"); f.dateFormat = "EEEE d MMMM, HH:mm"
         let minutes = max(1, Int(report.endedAt.timeIntervalSince(report.startedAt) / 60))
@@ -551,19 +456,25 @@ private struct ReportSummary: View {
         let done = agents.filter { $0.status == .done }.count
         let verified = report.verification?.verifiche.filter(\.verificato).count
         VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(isLatest ? "ULTIMO RESOCONTO" : "RESOCONTO")
-                    .font(.system(size: 11, weight: .semibold, design: .monospaced)).tracking(2.5).foregroundStyle(Palette.muted)
-                Text(report.headline).font(.system(size: 17, weight: .semibold)).foregroundStyle(Palette.text)
-                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                Text(meta).font(.system(size: 12)).foregroundStyle(Palette.muted)
-            }
-            HStack(spacing: 8) {
-                Pill(value: "\(done)/\(agents.count)", label: "completati", color: Palette.green)
-                Pill(value: "\(report.reviewItems.count)", label: "da rivedere", color: Palette.amber)
-                Pill(value: "\(deepen.count)", label: "da approfondire", color: Palette.violet)
-                if let verified { Pill(value: "\(verified)/\(agents.count)", label: "verificati", color: Palette.cyan) }
+            HStack(alignment: .top, spacing: 20) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(isLatest ? "ULTIMO RESOCONTO" : "RESOCONTO")
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced)).tracking(2.5).foregroundStyle(Palette.muted)
+                    Text(report.headline).font(.system(size: 17, weight: .semibold)).foregroundStyle(Palette.text)
+                        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    Text(meta).font(.system(size: 12)).foregroundStyle(Palette.muted)
+                }
                 Spacer(minLength: 0)
+                Button { open(.history) } label: { Label("Resoconti precedenti", systemImage: "clock.arrow.circlepath") }
+                    .buttonStyle(GlassButton())
+                    .fixedSize()
+            }
+            HStack(spacing: 12) {
+                tile(.completed, "\(done)/\(agents.count)", "completati", "checkmark.circle", Palette.green)
+                let review = report.reviewItems.filter { !model.reviewed.contains($0.key) }.count
+                tile(.reportReview, "\(review)", "da rivedere", "checklist", review == 0 ? Palette.green : Palette.amber)
+                tile(.deepen, "\(report.deepenItems.count)", "da approfondire", "scope", Palette.violet)
+                if let verified { tile(.verified, "\(verified)/\(agents.count)", "verificati", "checkmark.shield", Palette.cyan) }
             }
             ForEach(agents) { a in
                 AgentCard(agent: a, check: report.verification?.verifiche.first { $0.id == a.id },
@@ -573,38 +484,35 @@ private struct ReportSummary: View {
                     }
                 }
             }
-            if !deepen.isEmpty {
-                VStack(alignment: .leading, spacing: 10) {
-                    Button { withAnimation(.spring(duration: 0.3)) { showDeepen.toggle() } } label: {
-                        Label("Da approfondire (\(deepen.count))", systemImage: showDeepen ? "chevron.up" : "scope")
-                    }
-                    .buttonStyle(GlassButton())
-                    if showDeepen {
-                        ForEach(Array(deepen.enumerated()), id: \.offset) { _, p in
-                            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                Text("›").foregroundStyle(Palette.violet)
-                                Text(p.1).font(.system(size: 12.5)).foregroundStyle(Palette.text)
-                                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                            }
-                        }
-                    }
-                }
-            }
         }
+    }
+
+    private func tile(_ kind: ControlPanelKind, _ value: String, _ label: String, _ icon: String, _ color: Color) -> some View {
+        Button { open(kind) } label: { SelectorTile(value: value, label: label, icon: icon, color: color) }
+            .buttonStyle(SelectorStyle(color: color, radius: 16))
+            .help("Mostra: \(label)")
     }
 }
 
-private struct Pill: View {
+/// Riquadro che apre l'elenco della sua categoria.
+private struct SelectorTile: View {
     let value: String
     let label: String
+    let icon: String
     let color: Color
     var body: some View {
-        HStack(spacing: 6) {
-            Text(value).font(.system(size: 13, weight: .semibold, design: .rounded)).foregroundStyle(color)
-            Text(label).font(.system(size: 11.5)).foregroundStyle(Palette.muted)
+        HStack(spacing: 12) {
+            Image(systemName: icon).font(.system(size: 15, weight: .medium)).foregroundStyle(color).frame(width: 20)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(value).font(.system(size: 20, weight: .semibold, design: .rounded)).foregroundStyle(color)
+                Text(label).font(.system(size: 11.5)).foregroundStyle(Palette.muted).lineLimit(1).minimumScaleFactor(0.8)
+            }
+            .layoutPriority(1)
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(Palette.muted)
         }
-        .padding(.horizontal, 12).padding(.vertical, 7)
-        .background(Capsule().fill(color.opacity(0.10)))
-        .overlay(Capsule().stroke(color.opacity(0.28), lineWidth: 0.8))
+        .padding(.horizontal, 16).padding(.vertical, 12)
+        .frame(maxWidth: .infinity)
+        .glassCard(radius: 16, accent: color)
     }
 }

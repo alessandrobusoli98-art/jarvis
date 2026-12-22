@@ -8,7 +8,7 @@ final class ReportWindowController: NSObject, NSWindowDelegate {
     private static var open: [ReportWindowController] = []
     /// Squadra di agenti da seguire in tempo reale (impostata da AppController).
     static weak var crew: AgentManager?
-    private let window: NSWindow
+    private let window: ControlCenterWindow
 
     /// Mostra il resoconto (se c'è) con, sopra, gli agenti al lavoro. Riusa la finestra già aperta.
     static func show(_ report: BatchReport?) {
@@ -26,9 +26,9 @@ final class ReportWindowController: NSObject, NSWindowDelegate {
     }
 
     private override init() {
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1220, height: 820),
-                          styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView],
-                          backing: .buffered, defer: false)
+        window = ControlCenterWindow(contentRect: NSRect(origin: .zero, size: ControlCenterWindow.defaultSize),
+                                     styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView],
+                                     backing: .buffered, defer: false)
         super.init()
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
@@ -41,6 +41,11 @@ final class ReportWindowController: NSObject, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.center()
+    }
+
+    /// Zoom di sistema (se mai richiesto): l'area visibile dello schermo, sotto la barra dei menu e fuori dal Dock.
+    func windowWillUseStandardFrame(_ window: NSWindow, defaultFrame newFrame: NSRect) -> NSRect {
+        (window.screen ?? NSScreen.main)?.visibleFrame ?? newFrame
     }
 
     func windowWillClose(_ notification: Notification) {

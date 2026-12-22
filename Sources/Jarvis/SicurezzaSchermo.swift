@@ -92,6 +92,34 @@ enum SicurezzaSchermo {
         return nil
     }
 
+    /// Regola dell'utente (16/12): un prompt o un comando da dare a uno strumento di sviluppo si incolla e si
+    /// invia subito. Valgono le app di sviluppo (terminali, editor, Xcode, Claude, ChatGPT, Codex) e, nel browser,
+    /// le pagine degli assistenti e degli strumenti di sviluppo riconosciute dal titolo della finestra.
+    static let appSviluppo: Set<String> = [
+        "com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.Warp-Stable", "com.mitchellh.ghostty", "org.alacritty",
+        "net.kovidgoyal.kitty", "com.github.wez.wezterm", "co.zeit.hyper", "com.microsoft.VSCode",
+        "com.microsoft.VSCodeInsiders", "com.todesktop.230313mzl4w4u92", "com.exafunction.windsurf", "dev.zed.Zed",
+        "com.apple.dt.Xcode", "com.anthropic.claudefordesktop", "com.openai.chat", "com.openai.codex",
+        "com.sublimetext.4", "com.panic.Nova", "com.google.android.studio",
+    ]
+
+    static func sviluppo(bundle: String?, app: String?, titolo: String?) -> Bool {
+        if let b = bundle, appSviluppo.contains(b) || b.hasPrefix("com.jetbrains.") { return true }
+        guard Istantanei.isBrowser(app), let t = titolo?.lowercased() else { return false }
+        return t.range(of: #"\b(claude|chatgpt|codex|lovable|bolt|v0|replit|github|gitlab|cursor|gemini|ai studio|perplexity|vercel|supabase|localhost)\b"#,
+                       options: .regularExpression) != nil
+    }
+
+    /// Nelle app di sviluppo l'invio di un prompt (Invio, ⌘Invio, pulsante «Invia», testo che va a capo) non chiede;
+    /// password, eliminazioni e pagamenti sì.
+    static func filtra(_ rischio: String?, sviluppo: Bool) -> String? {
+        guard let r = rischio, sviluppo else { return rischio }
+        return r.hasPrefix("inviare") || r.hasPrefix("scrivere un testo che va a capo") ? nil : r
+    }
+
+    /// Mail e messaggi: la conferma non si salta mai, nemmeno con "senza chiedere conferma".
+    static func èMessaggio(_ azione: String) -> Bool { azione.hasPrefix("inviare") }
+
     static func verbo(_ c: Categoria) -> String {
         switch c {
         case .invio: return "inviare"

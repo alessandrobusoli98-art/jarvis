@@ -6,11 +6,15 @@ import Network
 /// (strumenti dello schermo, SchermoMCP), con lo stesso token.
 final class ApprovalServer {
     let token = UUID().uuidString
+    /// Token delle sessioni esterne (CanaleEsterno): vale solo su /mcp e solo se `esternoAttivo`.
+    let tokenEsterno = UUID().uuidString
+    var esternoAttivo = false
     var onReady: ((UInt16) -> Void)?
     /// `agentId` vuoto = la sessione principale di Jarvis; altrimenti l'agente che chiede il permesso.
     /// `id` identifica la richiesta: se l'hook chiude la connessione prima della risposta (tempo scaduto,
     /// agente fermato) arriva `onCancel(id)` e la domanda va tolta dalla coda.
-    var onRequest: ((_ id: UUID, _ action: String, _ tool: String, _ agentId: String, _ done: @escaping (Bool, String) -> Void) -> Void)?
+    var onRequest: ((_ id: UUID, _ action: String, _ tool: String, _ agentId: String, _ kind: String,
+                     _ done: @escaping (Bool, String) -> Void) -> Void)?
     var onCancel: ((UUID) -> Void)?
     /// Richiesta JSON-RPC sul percorso /mcp: (richiesta, agente che chiama, risposta; nil = notifica).
     var onMCP: ((_ request: [String: Any], _ agentId: String, _ reply: @escaping ([String: Any]?) -> Void) -> Void)?
@@ -80,10 +84,11 @@ final class ApprovalServer {
         let action = obj["action"] as? String ?? "eseguire un'azione"
         let tool = obj["tool"] as? String ?? ""
         let agentId = obj["agent_id"] as? String ?? ""
+        let kind = obj["kind"] as? String ?? ""
         guard let onRequest else { respond(conn, status: "200 OK", json: ["allow": false, "reason": "Jarvis non pronto"]); return }
         let id = UUID()
         var answered = false
-        onRequest(id, action, tool, agentId) { [weak self] allow, reason in
+        onRequest(id, action, tool, agentId, kind) { [weak self] allow, reason in
             guard !answered else { return }
             answered = true
             self?.respond(conn, status: "200 OK", json: ["allow": allow, "reason": reason])
@@ -92,7 +97,8 @@ final class ApprovalServer {
     }
 
     private func handleMCP(_ conn: NWConnection, headers: [String: String], body: Data) {
-        guard headers["x-jarvis-token"] == token else {
+        let esterno = esternoAttivo && headers["x-jarvis-esterno"] == tokenEsterno
+        guard esterno || headers["x-jarvis-token"] == token else {
             respond(conn, status: "403 Forbidden", json: ["error": "token"]); return
         }
         guard headers[":method"] == "POST" else {
@@ -104,7 +110,8 @@ final class ApprovalServer {
                                                              "error": ["code": -32700, "message": "richiesta non valida"]])
             return
         }
-        onMCP(req, headers["x-jarvis-agent"] ?? "") { [weak self] reply in
+        let agente = esterno ? CanaleEsterno.agente(sessione: headers["x-jarvis-sessione"]) : (headers["x-jarvis-agent"] ?? "")
+        onMCP(req, agente) { [weak self] reply in
             guard let self else { return }
             if let reply { self.respond(conn, status: "200 OK", json: reply) } else { self.respondEmpty(conn, status: "202 Accepted") }
         }

@@ -40,6 +40,8 @@ ditto "$APP" /Applications/Jarvis.app
 pluginkit -r "$APP/Contents/PlugIns/JarvisWidget.appex" 2>/dev/null || true
 $LSREG -u "$APP" 2>/dev/null || true
 rm -rf "$APP"
+# Copie vecchie nella cartella build: se restano, jarvis:// e "open -a" possono avviare quella.
+for OLD in build/Jarvis.app; do [ -d "$OLD" ] && { $LSREG -u "$OLD" 2>/dev/null || true; rm -rf "$OLD"; }; done
 $LSREG -f -R /Applications/Jarvis.app
 pluginkit -a /Applications/Jarvis.app/Contents/PlugIns/JarvisWidget.appex 2>/dev/null || true
 killall chronod 2>/dev/null || true

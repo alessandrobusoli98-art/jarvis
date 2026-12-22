@@ -7,7 +7,8 @@ struct AgentCard: View {
     let agent: AgentState
     let check: Verification.Check?
     let expanded: Bool
-    let toggle: () -> Void
+    /// Assente nel pannello del centro di controllo, dove la scheda è sempre aperta.
+    let toggle: (() -> Void)?
 
     private var report: AgentReport { agent.report ?? AgentReport() }
     private var color: Color {
@@ -46,10 +47,12 @@ struct AgentCard: View {
                 if !duration.isEmpty {
                     Text(duration).font(.system(size: 11, design: .monospaced)).foregroundStyle(Palette.muted)
                 }
-                Button(action: toggle) {
-                    Label(expanded ? "Riduci" : "Dettagli", systemImage: expanded ? "chevron.up" : "chevron.down")
+                if let toggle {
+                    Button(action: toggle) {
+                        Label(expanded ? "Riduci" : "Dettagli", systemImage: expanded ? "chevron.up" : "chevron.down")
+                    }
+                    .buttonStyle(GlassButton())
                 }
-                .buttonStyle(GlassButton())
             }
             Text(report.sintesi.isEmpty ? "Nessuna sintesi." : report.sintesi)
                 .font(.system(size: 13))

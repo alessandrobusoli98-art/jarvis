@@ -31,6 +31,13 @@ struct JarvisConfig: Codable {
     var systemSpeechRate: Float = 0.5
     /// Secondi senza conversazione dopo i quali Jarvis torna a riposo (nascosto, in attesa di "sveglia Jarvis").
     var idleSleepSeconds: Double = 45
+    /// A riposo il nome detto da solo ("Jarvis", "Ehi Jarvis", "Jarvis, mi senti?") sveglia come "sveglia Jarvis".
+    /// false = serve sempre "sveglia".
+    var wakeOnNameAlone: Bool = true
+    /// A batteria, quando il Mac va a dormire, Jarvis si spegne: il microfono aperto lo terrebbe sveglio tutta la notte.
+    var batteryShutdown: Bool = true
+    /// Secondi a schermo spento (a batteria) prima dello spegnimento; lo stop del Mac lo spegne subito.
+    var batteryScreenOffSeconds: Double = 60
     /// Pausa di silenzio che chiude una frase.
     var silenceSeconds: Double = 2.5
     /// Anticipo: dopo questa breve pausa la frase parte già verso Claude e la risposta si prepara in silenzio;
@@ -41,10 +48,26 @@ struct JarvisConfig: Codable {
     /// Impronta vocale (~/.jarvis/voce): mentre parla, Jarvis si ferma solo se la voce somiglia all'impronta almeno
     /// quanto questa soglia (coseno 0–1; più alta = più severo). Il registro mostra il punteggio di ogni tentativo.
     /// Si rilegge da config.json a ogni verifica: si regola senza riavviare. Senza impronta registrata non vale.
-    var voiceThreshold: Double = 0.4
+    /// 0.33 dal 19/12: sul registro la voce normale dell'utente ha mediana 0.40 (metà delle frasi sotto la vecchia
+    /// soglia 0.40), l'eco di Jarvis e la TV restano quasi sempre sotto 0.25.
+    var voiceThreshold: Double = 0.33
     /// Cancellazione dell'eco sul microfono (voice processing di macOS, in locale): la voce di Jarvis dagli altoparlanti
     /// viene tolta da ciò che sente il microfono, così mentre parla sente l'utente. false = comportamento precedente.
     var echoCancellation: Bool = true
+    /// Testo definitivo con Whisper large-v3-turbo in locale (whisper.cpp: `brew install whisper-cpp`); il modello
+    /// sta in `whisperModel`. false = solo il riconoscimento di Apple.
+    var whisper: Bool = true
+    var whisperModel: String = "~/.jarvis/modelli/ggml-large-v3-turbo-q5_0.bin"
+    /// Quando Jarvis smette di parlare si tengono gli ultimi secondi sentiti: l'utente comincia spesso a parlare
+    /// sulla coda della sua voce, e la prima parola andava persa.
+    var preRollSeconds: Double = 0.8
+    /// Modalità musica: se un'altra app riproduce audio, il microfono si spegne (niente volume abbassato) e si parla
+    /// a Jarvis con ⇧⌥Spazio; solo durante quell'ascolto le altre app si abbassano. false = sempre ascolto continuo.
+    var musicMode: Bool = true
+    /// Quanto si abbassano le altre app mentre Jarvis ascolta dopo ⇧⌥Spazio: min, mid, max, default.
+    var musicDucking: String = "max"
+    /// App da non considerare "audio in riproduzione" (bundle o nome), per esempio una che tiene l'audio aperto in silenzio.
+    var musicIgnoreApps: [String] = []
     /// Con l'impronta registrata, mentre Jarvis parla la voce sentita dal microfono viene confrontata con l'impronta
     /// a intervalli regolari, anche se il riconoscimento non trascrive nulla (prima serviva una parola trascritta).
     var voiceCheckWhileSpeaking: Bool = true
@@ -63,6 +86,9 @@ struct JarvisConfig: Codable {
     var agentTimeoutMinutes: Double = 45
     /// A fine lavori un agente verificatore controlla i risultati prima del resoconto.
     var verifyAtEnd: Bool = true
+    /// Schermo anche per le sessioni di Claude Code avviate fuori da Jarvis (VS Code, terminale), tramite il ponte
+    /// scripts/schermo-mcp.py. Conferme con finestra di dialogo, senza voce. Vedi CanaleEsterno.
+    var schermoEsterno: Bool = false
     /// Percorso dell'eseguibile claude (vuoto = ricerca automatica).
     var claudePath: String = ""
     /// Strumenti sempre consentiti / sempre da confermare (letti dall'hook approve.py).
