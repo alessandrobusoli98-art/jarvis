@@ -6,5 +6,5 @@ cd "$(dirname "$0")/.."
 mkdir -p build
 # Un errore di compilazione ferma la prova (prima veniva nascosto e partiva un binario vecchio).
 swiftc -suppress-warnings Sources/Jarvis/Agents.swift Sources/Jarvis/AgentTimeline.swift Sources/Jarvis/TextRules.swift \
-  Sources/Jarvis/ExitAfterOutput.swift tests/agenti/stubs.swift tests/agenti/main.swift -o build/agenti-tests
+  Sources/Jarvis/ExitAfterOutput.swift Sources/Jarvis/VociAperte.swift Sources/Jarvis/ControlloVoci.swift tests/agenti/stubs.swift tests/agenti/main.swift -o build/agenti-tests
 FINTO_STREAM="$PWD/tests/agenti/flusso.jsonl" build/agenti-tests "$PWD/tests/agenti/finto-claude.sh"

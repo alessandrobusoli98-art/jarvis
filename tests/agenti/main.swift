@@ -81,4 +81,48 @@ check(left.filter { $0.hasPrefix("resoconto_") }.count == 90, "resoconti tenuti:
 check(left.contains("altro.json"), "file estranei non toccati")
 try? FileManager.default.removeItem(at: pruneDir)
 
+// MARK: spunta automatica delle voci risolte
+let fm = FileManager.default
+try? fm.removeItem(at: JarvisConfig.dir); try? fm.removeItem(at: JarvisConfig.reportsDir)
+try? fm.createDirectory(at: JarvisConfig.dir, withIntermediateDirectories: true)
+var lavoro = AgentState(id: "t1", title: "Prova", brief: "b"); lavoro.status = .done
+lavoro.report = AgentReport(daRivedere: ["installare", "scegliere il nome", "installare di nuovo"], daApprofondire: ["misurare"])
+let giro = BatchReport(startedAt: Date(), endedAt: Date(), agents: [lavoro], verification: nil)
+_ = BatchReport.save(giro)
+check(ControlloVoci.aperte().count == 4, "voci aperte di entrambe le categorie")
+check(ControlloVoci.istruzioni(giri: [giro], voci: ControlloVoci.aperte()).contains("[4] (da approfondire"), "elenco numerato nella richiesta")
+func voce(_ n: Int, _ tipo: String = "risolta", prova: String = "riga di registro", di: Int? = nil) -> [String: Any] {
+    var d: [String: Any] = ["n": n, "tipo": tipo, "motivo": "fatto davvero", "prova": prova]; if let di { d["doppione_di"] = di }; return d
+}
+func numeri(_ v: [[String: Any]]) -> [Int] { ControlloVoci.valide(["chiuse": v], voci: 4).map { $0.indice + 1 } }
+check(numeri([voce(1), voce(0), voce(5), voce(1)]) == [1], "scartati numeri inesistenti e ripetuti")
+check(numeri([voce(2, prova: " ")]).isEmpty, "senza prova la voce resta aperta")
+check(numeri([voce(3, "doppione", di: 1), voce(2, "doppione")]) == [3], "doppione solo se indica l'altra voce")
+check(numeri([voce(3, "doppione", di: 1), voce(1, "doppione", di: 3)]).isEmpty, "due doppioni incrociati restano aperti")
+check(ControlloVoci.valide(nil, voci: 4).isEmpty && ControlloVoci.valide([:], voci: 0).isEmpty, "esito illeggibile: nessuna chiusura")
+
+let esito = JarvisConfig.dir.appendingPathComponent("esito.json")
+setenv("FINTO_CHIUSE", esito.path, 1)
+func passaggio(_ v: [[String: Any]]) -> Int? {
+    try? JSONSerialization.data(withJSONObject: ["chiuse": v]).write(to: esito)
+    var n: Int?
+    let c = ControlloVoci(config: JarvisConfig()); c.alTermine = { n = $0 }
+    c.controlla(dopo: giro, claudePath: args[1])
+    let fine = Date().addingTimeInterval(10)
+    while n == nil && Date() < fine { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+    return n
+}
+let chiavi = giro.reviewItems.map(\.key) + giro.deepenItems.map(\.key)
+Spunte.aggiorna { $0.insert(chiavi[1]) }  // spunta dell'utente
+check(passaggio([voce(1), voce(3)]) == 2, "il passaggio chiude le voci indicate")
+check(Spunte.rivisti() == Set([chiavi[0], chiavi[1], chiavi[3]]), "la spunta dell'utente resta, l'altra voce è aperta")
+check(Spunte.chiusure()[chiavi[3]]?.motivo == "fatto davvero" && Spunte.chiusure()[chiavi[1]] == nil, "motivo salvato solo per le chiusure di Jarvis")
+Spunte.riapri(chiavi[0])
+check(!Spunte.rivisti().contains(chiavi[0]) && Spunte.chiusure()[chiavi[0]]?.riaperta == true, "chiusura annullata")
+check(!ControlloVoci.aperte().contains { $0.key == chiavi[0] }, "una voce riaperta non torna al controllo automatico")
+check(Spunte.chiudi([(chiavi[0], ChiusuraAutomatica(motivo: "m", prova: "p", quando: Date()))]) == 0, "e non si richiude da sola")
+try? Data("rotto".utf8).write(to: Spunte.rivistiURL)
+check(Spunte.aggiorna { $0.insert("x") } == nil && (try? String(contentsOf: Spunte.rivistiURL, encoding: .utf8)) == "rotto", "file illeggibile: non viene sovrascritto")
+try? fm.removeItem(at: JarvisConfig.dir); try? fm.removeItem(at: JarvisConfig.reportsDir)
+
 exit(failed == 0 ? 0 : 1)

@@ -3,34 +3,7 @@ import AppKit
 
 // MARK: dati
 
-/// Punto da rivedere preso da un resoconto, spuntabile nella dashboard.
-struct ReviewItem: Identifiable, Hashable {
-    let key: String
-    let tag: String
-    let text: String
-    let date: Date
-    /// Compito da cui viene il punto (assente per i punti sollevati dalla verifica finale).
-    var agentId: String? = nil
-    var id: String { key }
-}
-
 extension BatchReport {
-    /// Punti da rivedere (stessa logica del resoconto): compiti falliti, punti segnalati, verifiche non superate.
-    var reviewItems: [ReviewItem] {
-        var out: [(String, String, String?)] = []
-        let agents = self.agents.filter { $0.status != .cancelled }
-        for a in agents {
-            if a.status == .failed { out.append((a.title, "Non portato a termine: \(a.report?.sintesi ?? "")", a.id)) }
-            for p in a.report?.daRivedere ?? [] { out.append((a.title, p, a.id)) }
-            if let c = verification?.verifiche.first(where: { $0.id == a.id }), !c.verificato {
-                out.append((a.title, "Verifica non superata: \(c.nota)", a.id))
-            }
-        }
-        for p in verification?.daRivedere ?? [] { out.append(("Verifica", p, nil)) }
-        let stamp = Int(endedAt.timeIntervalSince1970)
-        return out.map { ReviewItem(key: "\(stamp)|\($0.0)|\($0.1)", tag: $0.0, text: $0.1, date: endedAt, agentId: $0.2) }
-    }
-
     var headline: String {
         if let s = verification?.sintesi, !s.isEmpty { return s }
         let agents = self.agents.filter { $0.status != .cancelled }
@@ -56,71 +29,55 @@ struct CodeSession: Identifiable, Hashable {
 final class DashboardModel: ObservableObject {
     @Published var reports: [(url: URL, report: BatchReport)] = []
     @Published var sessions: [CodeSession] = []
-    @Published private(set) var reviewed: Set<String> = DashboardModel.loadReviewed()
+    @Published private(set) var reviewed: Set<String> = Spunte.rivisti()
+    /// Motivi delle voci chiuse da Jarvis, per chiave.
+    @Published private(set) var closures: [String: ChiusuraAutomatica] = Spunte.chiusure()
 
     nonisolated static let roots = [FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Developer").path,
                         "/Volumes/Extreme SSD/projects"]
-    private static let reviewedURL = JarvisConfig.dir.appendingPathComponent("rivisti.json")
 
     /// Punti degli ultimi 7 giorni, già rivisti compresi (i più vecchi escono da soli dall'elenco).
-    var recentReview: [ReviewItem] {
-        let since = Date().addingTimeInterval(-7 * 86400)
-        return reports.filter { $0.report.endedAt >= since }.flatMap { $0.report.reviewItems }
+    var recentReview: [ReviewItem] { recentReports.flatMap(\.reviewItems) }
+
+    /// Voci di entrambe le categorie chiuse da Jarvis negli ultimi 7 giorni.
+    var recentAutoClosed: [ReviewItem] {
+        recentReports.flatMap { $0.reviewItems + $0.deepenItems }.filter { autoClosure($0) != nil }
+    }
+
+    private var recentReports: [BatchReport] {
+        let since = Date().addingTimeInterval(-BatchReport.reviewDays * 86400)
+        return reports.map(\.report).filter { $0.endedAt >= since }
+    }
+
+    /// Motivo della chiusura, se la voce è stata spuntata da Jarvis e l'utente non l'ha riaperta.
+    func autoClosure(_ item: ReviewItem) -> ChiusuraAutomatica? {
+        guard reviewed.contains(item.key), let c = closures[item.key], !c.riaperta else { return nil }
+        return c
     }
 
     /// Quelli ancora da rivedere.
     var openReview: [ReviewItem] { recentReview.filter { !reviewed.contains($0.key) } }
 
     func toggleReviewed(_ item: ReviewItem) {
-        let remove = reviewed.contains(item.key)
-        updateReviewed { keys in
-            if remove { keys.remove(item.key) } else { keys.insert(item.key) }
-        }
+        if reviewed.contains(item.key) { Spunte.riapri(item.key) } else { Spunte.aggiorna { $0.insert(item.key) } }
+        reloadReviewed()
     }
 
     func markReviewed(_ items: [ReviewItem]) {
         let keys = items.map(\.key)
-        updateReviewed { $0.formUnion(keys) }
+        Spunte.aggiorna { $0.formUnion(keys) }
+        reloadReviewed()
     }
 
-    /// Il file è condiviso con l'iPhone (il ponte vi aggiunge le spunte fatte dal telefono): si rilegge subito
-    /// prima di scrivere, così nessuna spunta va persa, e si scrive in modo atomico. Le chiavi più vecchie di
-    /// 30 giorni si tolgono: quei resoconti non compaiono più fra i punti da rivedere.
-    private func updateReviewed(_ change: (inout Set<String>) -> Void) {
-        var keys = Self.loadReviewed()
-        change(&keys)
-        let cutoff = Date().addingTimeInterval(-30 * 86400).timeIntervalSince1970
-        keys = keys.filter { (Double($0.split(separator: "|", maxSplits: 1).first ?? "") ?? 0) >= cutoff }
-        reviewed = keys
-        do {
-            try JSONEncoder().encode(keys.sorted()).write(to: Self.reviewedURL, options: .atomic)
-        } catch {
-            Log.write("spunte non salvate: \(error.localizedDescription)")
-        }
-    }
-
-    /// Riallinea le spunte fatte dall'iPhone.
+    /// Riallinea le spunte fatte dall'iPhone o da Jarvis a fine giro.
     func reloadReviewed() {
-        let keys = Self.loadReviewed()
+        let keys = Spunte.rivisti()
         if keys != reviewed { reviewed = keys }
+        let c = Spunte.chiusure()
+        if c != closures { closures = c }
     }
 
-    private static func loadReviewed() -> Set<String> {
-        guard let d = try? Data(contentsOf: reviewedURL), let a = try? JSONDecoder().decode([String].self, from: d) else { return [] }
-        return Set(a)
-    }
-
-    func loadReports() {
-        let files = ((try? FileManager.default.contentsOfDirectory(at: JarvisConfig.reportsDir, includingPropertiesForKeys: nil)) ?? [])
-            .filter { $0.pathExtension == "json" }
-            .sorted { $0.lastPathComponent > $1.lastPathComponent }
-            .prefix(15)
-        let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
-        reports = files.compactMap { url in
-            guard let d = try? Data(contentsOf: url), let r = try? dec.decode(BatchReport.self, from: d) else { return nil }
-            return (url, r)
-        }
-    }
+    func loadReports() { reports = BatchReport.recent() }
 
     func loadSessions() async {
         let claude = JarvisConfig.load().resolvedClaudePath()
@@ -383,7 +340,7 @@ private struct TopBar: View {
             Button { open(.sessions) } label: { MiniStat(value: "\(sessions)", label: "SESSIONI ATTIVE", color: Palette.violet, opens: true) }
                 .buttonStyle(SelectorStyle(color: Palette.violet, radius: 14))
                 .help("Mostra le sessioni Claude Code")
-            Button { open(.review) } label: { MiniStat(value: "\(review)", label: "DA RIVEDERE", color: reviewColor, opens: true) }
+            Button { open(.review) } label: { MiniStat(value: "\(review)", label: "DA RIVEDERE · 7 GIORNI", color: reviewColor, opens: true) }
                 .buttonStyle(SelectorStyle(color: reviewColor, radius: 14))
                 .help("Mostra i punti da rivedere degli ultimi 7 giorni")
         }
@@ -473,7 +430,8 @@ private struct ReportSummary: View {
                 tile(.completed, "\(done)/\(agents.count)", "completati", "checkmark.circle", Palette.green)
                 let review = report.reviewItems.filter { !model.reviewed.contains($0.key) }.count
                 tile(.reportReview, "\(review)", "da rivedere", "checklist", review == 0 ? Palette.green : Palette.amber)
-                tile(.deepen, "\(report.deepenItems.count)", "da approfondire", "scope", Palette.violet)
+                let deepen = report.deepenItems.filter { !model.reviewed.contains($0.key) }.count
+                tile(.deepen, "\(deepen)", "da approfondire", "scope", Palette.violet)
                 if let verified { tile(.verified, "\(verified)/\(agents.count)", "verificati", "checkmark.shield", Palette.cyan) }
             }
             ForEach(agents) { a in

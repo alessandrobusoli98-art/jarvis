@@ -32,6 +32,7 @@ extension AppController {
         Log.write("resoconto pronto: \(url?.path ?? "non salvato")")
         guard !shuttingDown else { return }
         ReportWindowController.show(report)
+        if url != nil { crew.controllaVoci(dopo: report) }
         let agents = report.agents.filter { $0.status != .cancelled }
         let toReview = agents.reduce(0) { $0 + ($1.report?.daRivedere.count ?? 0) + ($1.status == .failed ? 1 : 0) }
             + (report.verification?.verifiche.filter { !$0.verificato }.count ?? 0)

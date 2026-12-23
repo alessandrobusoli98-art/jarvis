@@ -8,6 +8,8 @@ final class AudioAltrui {
     var onChange: ((_ playing: Bool, _ apps: [String]) -> Void)?
     /// Identificativi (bundle) o nomi di processi da non contare.
     var ignore: Set<String> = []
+    /// Come `ignore`, ma solo per l'audio in uscita: se usano il microfono restano una chiamata.
+    var ignoreOutput: Set<String> = []
     private(set) var playing = false
     private(set) var apps: [String] = []
     /// Un'altra app ha il microfono in uso (chiamata o videochiamata): Jarvis non deve contendere il microfono
@@ -20,6 +22,9 @@ final class AudioAltrui {
     private var callRule = RegolaChiamata()
     private var timer: Timer?
     private var since: Date?
+    private var ultimoGiro: Date?
+    /// Secondi dall'ultimo controllo; nil se non è attivo. Cresce solo se il timer si è fermato.
+    var secondiDallUltimoGiro: TimeInterval? { ultimoGiro.map { Date().timeIntervalSince($0) } }
     private let me = ProcessInfo.processInfo.processIdentifier
 
     /// Processi di sistema che aprono l'uscita per suoni brevi o per la voce di sistema.
@@ -33,11 +38,14 @@ final class AudioAltrui {
 
     func start() {
         guard #available(macOS 14.2, *) else { Log.write("modalità musica non disponibile (serve macOS 14.2)"); return }
+        timer?.invalidate()
+        ultimoGiro = Date()
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.tick() }
     }
 
     @available(macOS 14.2, *)
     private func tick() {
+        ultimoGiro = Date()
         let all = AudioAltrui.outputProcesses().filter { $0.pid != me && !ignored($0.name) && !ignored($0.bundle) }
         let mic = AudioAltrui.inputProcesses().filter { $0.pid != me && !ignored($0.name) && !ignored($0.bundle) }
         let verdict = callRule.update(mic: Set(mic.map(\.pid)), output: Set(all.map(\.pid)), now: Date())
@@ -55,7 +63,7 @@ final class AudioAltrui {
                 onCallChange?(calling)
             }
         }
-        let now = all
+        let now = all.filter { !ignoreOutput.contains($0.name) && !ignoreOutput.contains($0.bundle) }
         let active = !now.isEmpty
         if active == playing { since = nil; if active { apps = now.map(\.name) }; return }
         if since == nil { since = Date() }

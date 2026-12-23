@@ -171,7 +171,72 @@ final class Listener {
 
     // MARK: motore audio
 
+    /// L'ultimo avvio del microfono è riuscito. `engine.isRunning` non basta: la voce di Jarvis può riavviare il motore
+    /// da sola, e allora gira con il microfono aperto ma senza nessuno che ne legga l'audio.
+    private(set) var microfonoAttivo = false
+    private var riprovaTimer: Timer?
+    private var avviiFalliti = 0
+    private var ultimoAudio = Date()  // sotto lock: ultimo buffer arrivato dal microfono
+    /// Per le prove senza microfono: prende il posto dell'avvio vero.
+    var avvioDiProva: (() throws -> Void)?
+
+    /// Secondi dall'ultimo buffer del microfono (per la sentinella).
+    var secondiSenzaAudio: TimeInterval {
+        lock.lock(); defer { lock.unlock() }
+        return Date().timeIntervalSince(ultimoAudio)
+    }
+
     func startEngine() throws {
+        riprovaTimer?.invalidate()
+        riprovaTimer = nil
+        microfonoAttivo = false
+        if let avvioDiProva { try avvioDiProva() } else { try avviaMotore() }
+        lock.lock(); ultimoAudio = Date(); lock.unlock()
+        microfonoAttivo = true
+        avviiFalliti = 0
+    }
+
+    /// Avvia il microfono; se macOS rifiuta riprova da solo dopo 0,3 s, poi 1, 2 e ogni 5 s. Durante un cambio di
+    /// dispositivo il formato annunciato può essere quello vecchio per qualche decimo di secondo (22/12, 11:46).
+    func riavviaMicrofono() {
+        guard !microfonoSpento else { return }
+        lastEngineRestart = Date() // il riavvio genera un avviso di configurazione: è questo
+        do {
+            let falliti = avviiFalliti
+            try startEngine()
+            if falliti > 0 { Log.write("microfono ripartito dopo \(falliti) tentativi falliti") }
+        } catch {
+            avviiFalliti += 1
+            let attesa: TimeInterval = avviiFalliti > 3 ? 5 : [0.3, 1, 2][avviiFalliti - 1]
+            Log.write("microfono non avviato (tentativo \(avviiFalliti)): \(error.localizedDescription); riprovo tra \(attesa) s")
+            riprovaTimer = Timer.scheduledTimer(withTimeInterval: attesa, repeats: false) { [weak self] _ in self?.riavviaMicrofono() }
+        }
+    }
+
+    /// Collega la lettura dell'audio a un nodo. Con il formato sbagliato la chiamata classica lancia un'eccezione
+    /// Objective-C che Swift non può intercettare: attraversa il codice in corso e, dentro un timer, lo spegne per sempre.
+    /// Da macOS 27 c'è la versione che restituisce un errore; prima si controlla il formato a mano.
+    static func collegaTap(_ node: AVAudioNode, format: AVAudioFormat, hardware: AVAudioFormat?,
+                           _ block: @escaping AVAudioNodeTapBlock) throws {
+        guard format.sampleRate > 0, format.channelCount > 0 else { throw ErroreMicrofono.formato("nessun formato audio") }
+        #if compiler(>=6.4)
+        if #available(macOS 27.0, *) {
+            try node.__installTap(onBus: 0, bufferSize: 1024, format: format, error: (), block: block)
+            return
+        }
+        #endif
+        if let hardware, hardware.sampleRate != format.sampleRate {
+            throw ErroreMicrofono.formato("formato \(Int(format.sampleRate)) Hz, dispositivo a \(Int(hardware.sampleRate)) Hz")
+        }
+        node.installTap(onBus: 0, bufferSize: 1024, format: format, block: block)
+    }
+
+    enum ErroreMicrofono: LocalizedError {
+        case formato(String)
+        var errorDescription: String? { if case .formato(let s) = self { return s }; return nil }
+    }
+
+    private func avviaMotore() throws {
         if engine.isRunning { engine.stop() } // la voce di Jarvis può averlo già avviato: il voice processing va acceso a motore fermo
         let input = engine.inputNode
         echoCancelling = false
@@ -194,7 +259,7 @@ final class Listener {
             ? AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: format.sampleRate, channels: 1, interleaved: false)
             : nil
         input.removeTap(onBus: 0)
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] raw, _ in
+        try Self.collegaTap(input, format: format, hardware: input.inputFormat(forBus: 0)) { [weak self] raw, _ in
             self?.tap(raw)
         }
         _ = engine.mainMixerNode // con il voice processing ingresso e uscita sono la stessa unità: l'uscita va collegata
@@ -217,6 +282,9 @@ final class Listener {
 
     func spegniMicrofono() {
         microfonoSpento = true
+        microfonoAttivo = false
+        riprovaTimer?.invalidate()
+        riprovaTimer = nil
         pause()
         engine.stop()
         Log.write("microfono spento")
@@ -230,12 +298,11 @@ final class Listener {
 
     /// Cancellazione dell'eco e abbassamento delle altre app cambiati al volo (modalità musica).
     func reconfigure(echoCancellation: Bool, ducking: AVAudioVoiceProcessingOtherAudioDuckingConfiguration.Level) {
-        guard echoCancellation != self.echoCancellation || ducking != self.ducking || !engine.isRunning else { return }
+        guard echoCancellation != self.echoCancellation || ducking != self.ducking || !engine.isRunning || !microfonoAttivo else { return }
         self.echoCancellation = echoCancellation
         self.ducking = ducking
         guard !microfonoSpento else { return } // si applica alla riaccensione
-        lastEngineRestart = Date() // il riavvio genera un avviso di configurazione: è questo
-        do { try startEngine() } catch { Log.write("microfono non riconfigurato: \(error.localizedDescription)") }
+        riavviaMicrofono()
     }
 
     static func nome(_ l: AVAudioVoiceProcessingOtherAudioDuckingConfiguration.Level) -> String {
@@ -261,6 +328,7 @@ final class Listener {
         }
         let b16 = resample(buffer)
         lock.lock()
+        ultimoAudio = Date()
         if let b16, let ch = b16.floatChannelData?[0] { ring.append(ch, Int(b16.frameLength)) }
         if let b16 { feed?(b16) }
         let req = request
@@ -303,9 +371,8 @@ final class Listener {
         guard !microfonoSpento else { return }
         // Il riavvio stesso può generare un altro avviso: uno ogni 2 s basta.
         guard Date().timeIntervalSince(lastEngineRestart) > 2 else { return }
-        lastEngineRestart = Date()
         Log.write("dispositivo audio cambiato: riavvio il microfono")
-        do { try startEngine() } catch { Log.write("microfono non ripartito: \(error.localizedDescription)") }
+        riavviaMicrofono()
         if isListening && motore == .classico { pause(); resume() }
     }
 
@@ -847,6 +914,11 @@ final class Listener {
         let t0 = Date()
         whisper.transcribe(samples) { w in
             guard let w, TextRules.preferWhisper(apple: apple, whisper: w) else {
+                if let w, let merged = TextRules.mergeWake(apple: apple, whisper: w) {
+                    Log.write("trascrizione: richiamo di Apple e richiesta di Whisper «\(merged)» — Apple: «\(apple)»")
+                    done(merged)
+                    return
+                }
                 if let w, !w.isEmpty { Log.write("trascrizione: tengo Apple «\(apple)» (Whisper: «\(w)»)") }
                 done(apple)
                 return

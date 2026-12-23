@@ -2,6 +2,11 @@
 # Finto claude -p: ignora l'input e riproduce un flusso stream-json registrato, riga per riga con una pausa.
 cat > /dev/null
 FILE="${FINTO_STREAM:?}"
+# Controllo delle voci aperte: esito scelto dal banco di prova.
+if [[ "$*" == *"doppione_di"* ]]; then
+  print -r -- "{\"type\":\"result\",\"is_error\":false,\"result\":\"ok\",\"structured_output\":$(cat "${FINTO_CHIUSE:?}")}"
+  exit 0
+fi
 if [[ "$*" == *"verifica"* || "$*" == *"verifiche"* ]]; then
   print -r -- '{"type":"system","subtype":"init","session_id":"verif-1"}'
   print -r -- '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"v1","name":"Read","input":{"file_path":"/tmp/x/rapporto.md"}}]}}'

@@ -68,6 +68,9 @@ struct JarvisConfig: Codable {
     var musicDucking: String = "max"
     /// App da non considerare "audio in riproduzione" (bundle o nome), per esempio una che tiene l'audio aperto in silenzio.
     var musicIgnoreApps: [String] = []
+    /// App il cui audio non attiva la modalità musica, ma il cui microfono conta come chiamata: quelle che fanno solo
+    /// suoni brevi. Un avviso di VS Code tiene l'uscita aperta circa 11 s, e a riposo Jarvis non sentiva il nome.
+    var musicIgnoreOutputApps: [String] = ["com.microsoft.VSCode", "com.microsoft.VSCode.helper"]
     /// Con l'impronta registrata, mentre Jarvis parla la voce sentita dal microfono viene confrontata con l'impronta
     /// a intervalli regolari, anche se il riconoscimento non trascrive nulla (prima serviva una parola trascritta).
     var voiceCheckWhileSpeaking: Bool = true
@@ -86,6 +89,10 @@ struct JarvisConfig: Codable {
     var agentTimeoutMinutes: Double = 45
     /// A fine lavori un agente verificatore controlla i risultati prima del resoconto.
     var verifyAtEnd: Bool = true
+    /// Dopo il resoconto un passaggio in sola lettura spunta le voci «da rivedere» e «da approfondire» che risultano
+    /// risolte o superate (ControlloVoci). Modello leggero: si paga a ogni giro.
+    var autoCloseReview: Bool = true
+    var autoCloseModel: String = "sonnet"
     /// Schermo anche per le sessioni di Claude Code avviate fuori da Jarvis (VS Code, terminale), tramite il ponte
     /// scripts/schermo-mcp.py. Conferme con finestra di dialogo, senza voce. Vedi CanaleEsterno.
     var schermoEsterno: Bool = false
@@ -133,6 +140,16 @@ struct JarvisConfig: Codable {
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
         if let data = try? enc.encode(self) { try? data.write(to: JarvisConfig.url) }
+    }
+
+    /// Aggiunge voci a un elenco di config.json lasciando intatto il resto del file.
+    static func aggiungi(_ voci: [String], a chiave: String, predefiniti: [String], in file: URL = url) {
+        guard let data = try? Data(contentsOf: file),
+              var o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
+        o[chiave] = Array(Set((o[chiave] as? [String] ?? predefiniti) + voci)).sorted()
+        if let out = try? JSONSerialization.data(withJSONObject: o, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) {
+            try? out.write(to: file, options: .atomic)
+        }
     }
 
     /// Chiave ElevenLabs: variabile ELEVENLABS_API_KEY oppure file ~/.jarvis/elevenlabs_key.

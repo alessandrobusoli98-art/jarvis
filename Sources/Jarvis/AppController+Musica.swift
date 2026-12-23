@@ -19,6 +19,7 @@ extension AppController {
         talkCombo = hotKey?.register(HotKey.talk, id: 2) { [weak self] in self?.talkPressed() }
         guard config.musicMode else { return }
         audioAltrui.ignore = Set(config.musicIgnoreApps).union([Bundle.main.bundleIdentifier ?? ""])
+        audioAltrui.ignoreOutput = Set(config.musicIgnoreOutputApps)
         audioAltrui.onChange = { [weak self] playing, apps in
             guard let self else { return }
             let key = self.talkCombo?.label ?? "la scorciatoia"
@@ -32,6 +33,16 @@ extension AppController {
             self?.applyMicMode()
         }
         audioAltrui.start()
+    }
+
+    /// Menu ○: un'app tiene l'audio aperto senza suonare (una scheda del browser) e Jarvis resta in modalità musica.
+    /// Da qui il suo audio non conta più, anche ai prossimi avvii; il suo microfono continua a valere come chiamata.
+    func ignoreCurrentAudio() {
+        guard isMusicMode else { return }
+        let apps = audioAltrui.apps
+        audioAltrui.ignoreOutput.formUnion(apps)
+        JarvisConfig.aggiungi(apps, a: "musicIgnoreOutputApps", predefiniti: config.musicIgnoreOutputApps)
+        Log.write("audio di \(apps.joined(separator: ", ")) ignorato da ora in poi (musicIgnoreOutputApps)")
     }
 
     static func duckingLevel(_ s: String) -> AVAudioVoiceProcessingOtherAudioDuckingConfiguration.Level {
@@ -117,6 +128,8 @@ extension AppController {
         }
         showHUD()
         applyMicMode()
+        // Riaprire il microfono può richiedere secondi (9 il 22/12): il tempo per parlare parte da quando è aperto.
+        talkStartedAt = Date()
         hud.state = awaitingAnswer ? .approval : .listening
         hud.caption = awaitingAnswer ? "Sì o no?" : "Ti ascolto…"
         NSSound(named: "Pop")?.play()
@@ -129,7 +142,7 @@ extension AppController {
             if self.listener.voiceActive { self.talkHeardAt = Date() }
             let pending = self.listener.hasPendingSpeech
             if !pending {
-                if elapsed > 8 { self.endTalk("nessuna frase") }
+                if RegolaAscoltoMusica.chiudeSenzaParole(secondi: elapsed, attendeConferma: self.awaitingAnswer) { self.endTalk("nessuna frase") }
                 return
             }
             let quiet = self.talkHeardAt.map { Date().timeIntervalSince($0) > 1.5 } ?? false
@@ -154,9 +167,10 @@ extension AppController {
     /// Dopo che Jarvis ha parlato: in modalità musica si riapre l'ascolto se aspetta una risposta
     /// (una conferma, o una domanda alla fine di una conversazione appena avviata con la scorciatoia).
     func reopenTalkIfAsked() {
-        guard isMusicMode, !talkActive, awake else { return }
+        guard isMusicMode, !talkActive else { return }
         let asked = lastSpokenText.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?")
-        if awaitingAnswer || (asked && Date().timeIntervalSince(talkStartedAt) < 120) {
+        if RegolaAscoltoMusica.riapre(sveglio: awake, attendeConferma: awaitingAnswer, haChiesto: asked,
+                                      secondiDallAscolto: Date().timeIntervalSince(talkStartedAt)) {
             startTalk(reason: awaitingAnswer ? "conferma" : "domanda di Jarvis")
         }
     }

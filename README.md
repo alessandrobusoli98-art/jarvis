@@ -17,7 +17,7 @@ Assistente vocale per macOS sopra Claude Code. Si accende e si spegne con un toc
 ## Compiti e agenti
 Puoi dettare a flusso continuo anche più compiti di fila. Quando senti silenzio, Jarvis fa un recap breve con i nomi dei compiti e avvia un agente per ciascuno: una sessione `claude -p` separata con resoconto strutturato (`--json-schema`). Al massimo `maxParallelAgents` lavorano insieme, gli altri restano in coda. Puoi aggiungere lavoro mentre gli agenti girano. "Annulla il compito due" o "ferma tutto" li fermano; lo stesso fa il menu ◉ › *Ferma tutti gli agenti*.
 
-Attorno al reattore orbita una sfera per agente: azzurra al lavoro, verde se concluso, rossa se fallito. I sottoagenti le girano attorno come satelliti, la verifica finale è la sfera dorata. A fine giro un agente verificatore controlla i risultati, poi si apre il **resoconto**: i riquadri completati, da rivedere, da approfondire, verificati e sessioni attive aprono con un clic il loro elenco (Esc torna indietro e chiude); con *Dettagli*, l'analisi completa di ogni agente, i file prodotti e "Continua in Terminale" (`claude --resume`). I resoconti restano in `~/.jarvis/reports`; menu ◉ › *Ultimo resoconto* oppure `open jarvis://resoconto`. I file degli agenti finiscono in `~/Documents/Jarvis/Lavori/<data>/<id>-<titolo>`.
+Attorno al reattore orbita una sfera per agente: azzurra al lavoro, verde se concluso, rossa se fallito. I sottoagenti le girano attorno come satelliti, la verifica finale è la sfera dorata. A fine giro un agente verificatore controlla i risultati, poi si apre il **resoconto**: i riquadri completati, da rivedere, da approfondire, verificati e sessioni attive aprono con un clic il loro elenco (Esc torna indietro e chiude); con *Dettagli*, l'analisi completa di ogni agente, i file prodotti e "Continua in Terminale" (`claude --resume`). Consegnato il resoconto, un controllo in sola lettura confronta le voci aperte degli ultimi 7 giorni con il lavoro svolto e spunta quelle provate come risolte o superate: stanno in *Chiuse da Jarvis*, in fondo all'elenco, con motivo e prova; un clic sulla spunta le riapre e non vengono più richiuse da sole (`~/.jarvis/rivisti.json` e `chiusure-automatiche.json`). I resoconti restano in `~/.jarvis/reports`; menu ◉ › *Ultimo resoconto* oppure `open jarvis://resoconto`. I file degli agenti finiscono in `~/Documents/Jarvis/Lavori/<data>/<id>-<titolo>`.
 
 Le conferme a voce degli agenti dicono per quale compito servono ("Signore, per il compito X, devo …. Procedo?").
 
@@ -70,6 +70,7 @@ Il reattore si espande e si contrae col volume (la tua voce mentre ascolta, la s
 | agentModel / agentEffort | "" / medium | modello ed effort degli agenti (vuoto = default di Claude Code) |
 | agentTimeoutMinutes | 45 | oltre questo tempo un agente viene fermato |
 | verifyAtEnd | true | verifica finale prima del resoconto |
+| autoCloseReview / autoCloseModel | true / sonnet | dopo il resoconto, spunta da solo le voci aperte che risultano risolte o superate |
 | serverLabels | {} | nomi leggibili dei connettori MCP nelle domande a voce, per esempio `{"claude_ai_Mario_Rossi": "Higgsfield"}` |
 | fishVoiceId | "" | ID della voce fish.audio |
 | whisper | true | testo definitivo con Whisper (richiede `brew install whisper-cpp`) |
@@ -77,11 +78,13 @@ Il reattore si espande e si contrae col volume (la tua voce mentre ascolta, la s
 | preRollSeconds | 0.8 | audio conservato quando Jarvis smette di parlare |
 | musicMode | true | modalità musica automatica |
 | musicDucking | max | quanto abbassare le altre app durante l'ascolto a scorciatoia: min, mid, default, max |
-| musicIgnoreApps | [] | nomi o bundle id di app che non devono attivare la modalità musica |
+| musicIgnoreApps | [] | nomi o bundle id di app da non contare mai, né per l'audio né per il microfono |
+| musicIgnoreOutputApps | VS Code | app il cui audio non attiva la modalità musica, ma il cui microfono conta come chiamata; si aggiungono anche dal menu ○ › Ignora l'audio di… |
 
 File personali, fuori dal repository (chmod 600):
 - `~/.jarvis/vocabolario.txt`: nomi propri che il riconoscimento deve aspettarsi (clienti, progetti, persone, cartelle), una voce per riga, `#` per i commenti. Si aggiungono a quelli generali fino al limite di 100 consigliato da Apple.
-- `~/.jarvis/glossario.txt`: storpiature tipiche dei tuoi nomi propri ("Raia" è RYA…), aggiunte alle istruzioni di Jarvis.
+- `~/.jarvis/glossario.txt`: storpiature tipiche dei tuoi nomi propri ("abaco" è ABCO…), aggiunte alle istruzioni di Jarvis.
+- `~/.jarvis/correzioni.txt`: correzioni automatiche della trascrizione, una per riga: `espressione regolare => testo`, oppure `se condizione :: espressione => testo` per applicarla solo se la frase contiene la condizione. Si leggono all'avvio.
 
 Chiave ElevenLabs in `~/.jarvis/elevenlabs_key` (chmod 600) o nella variabile `ELEVENLABS_API_KEY`.
 
@@ -101,11 +104,17 @@ Testo di anteprima consigliato: "Buonasera, Signore. Ho preparato la bozza della
 
 ## Build
 ```
-./scripts/build.sh     # xcodegen + xcodebuild: app e widget, installa in /Applications, collegamento sulla Scrivania
+./scripts/build.sh     # xcodegen + xcodebuild: app e widget, installa in /Applications e chiude Jarvis se è aperto
+open -a /Applications/Jarvis.app
 ```
+Va eseguito dal Terminale ad agenti fermi: se parte da dentro Jarvis (un suo agente) lo script si rifiuta.
+Pubblicazione: `./scripts/pubblica.sh "messaggio"` cerca dati personali nelle righe nuove (espressioni in `~/.jarvis/pubblica-vietati.txt`) e mostra le differenze; con `--invia` crea la fotografia di `main` sul ramo `pubblico` e la invia a GitHub.
+
 Il widget (`Widget/JarvisWidget.swift`) apre `jarvis://toggle`; lo stato acceso/spento lo scrive l'app nell'App Group `57T4QPB58Z.com.raiseyouraudience.jarvis` (`Shared/StatoJarvis.swift`).
 Registro: `~/.jarvis/logs/jarvis.log`.
 
 Whisper: `brew install whisper-cpp` e il modello in `~/.jarvis/modelli` (`curl -L -o ~/.jarvis/modelli/ggml-large-v3-turbo-q5_0.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin`). Jarvis avvia `whisper-server` su una porta locale e lo chiude all'uscita (registro in `~/.jarvis/logs/whisper.log`).
 
-Scorciatoia ⇧⌥Spazio: parla a Jarvis (in modalità musica è l'unico modo per farsi ascoltare). Scorciatoia ⌥⌘J: interrompe, sveglia o mette a riposo. A voce, "vai in stand-by" (anche "No Jarvis, standby", "J stand by") fa come ⌥⌘J verso il riposo: tace, scarta il turno in corso e si nasconde. Prove: `./scripts/test.sh`; ascolto dal vivo con voci di sistema (Listener vero, SpeechTranscriber + Whisper): `./scripts/test_ascolto.sh`.
+Scorciatoia ⇧⌥Spazio: parla a Jarvis (in modalità musica è l'unico modo per farsi ascoltare). Scorciatoia ⌥⌘J: interrompe, sveglia o mette a riposo. A voce, "vai in stand-by" (anche "No Jarvis, standby", "J stand by") fa come ⌥⌘J verso il riposo: tace, scarta il turno in corso e si nasconde. Prove: `./scripts/test.sh`; ascolto dal vivo con voci di sistema (Listener vero, SpeechTranscriber + Whisper): `./scripts/test_ascolto.sh`; avvio del microfono rifiutato da macOS (non apre il microfono): `./scripts/test_microfono.sh`.
+
+Se Jarvis non sente: nel registro `~/.jarvis/logs/jarvis.log` cercare «sentinella», «microfono non avviato» e «riconoscimento fermo da». La sentinella controlla ogni 5 s che arrivi audio dal microfono e che il controllo sulle altre app giri, e rimette in moto ciò che è fermo; registra solo tempi e stati.

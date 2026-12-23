@@ -39,6 +39,10 @@ final class AppController: NSObject, NSApplicationDelegate {
     let alimentazione = Alimentazione() // schermo e corrente: a batteria, Mac a dormire → Jarvis si spegne
     var energiaTimer: Timer?
     var micMode = MicMode.normale
+    var sentinella = RegolaSentinella() // microfono muto o controlli fermi: li rimette in moto
+    var sentinellaTimer: Timer?
+    var sordoDa: Date?              // da quando il riconoscimento è fermo (per il registro)
+    var sordoRegistrato = Date.distantPast
     var micModeRetry: Timer?
     var micModeWaitSince: Date?     // da quando un cambio di modalità aspetta la fine di una frase
     var talkHeardAt: Date?          // ultima volta che, durante l'ascolto a scorciatoia, il microfono ha sentito una voce vicina
@@ -208,6 +212,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         NSSound(named: "Purr")?.play()
         listener.resume()
         applyMicMode()
+        avviaSentinella()
         // Frasi fisse già scaricate: risveglio e conferme partono senza aspettare la sintesi.
         speaker.prefetch(["Sì, \(h)?", "Sono qui, \(h).", "Annullato.", "Sì o no, \(h)?", "Come desidera.",
                           "Come desidera, \(h).", "Interrotto, \(h).", "Nessuna risposta: annullo.",

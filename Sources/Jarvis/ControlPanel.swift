@@ -39,21 +39,6 @@ enum ControlPanelKind: Hashable {
     }
 }
 
-/// Aspetto da approfondire, con il compito da cui viene (assente se lo segnala la verifica finale).
-struct DeepenItem {
-    let tag: String
-    let text: String
-    let agentId: String?
-}
-
-extension BatchReport {
-    var deepenItems: [DeepenItem] {
-        agents.filter { $0.status != .cancelled }.flatMap { a in
-            (a.report?.daApprofondire ?? []).map { DeepenItem(tag: a.title, text: $0, agentId: a.id) }
-        } + (verification?.daApprofondire ?? []).map { DeepenItem(tag: "Verifica", text: $0, agentId: nil) }
-    }
-}
-
 /// Voce aperta nel pannello.
 private enum PanelDetail {
     /// Un compito (o la verifica finale, se `agentId` manca) con l'eventuale punto da cui si è partiti.
@@ -71,6 +56,7 @@ struct ControlPanel: View {
     @State private var detail: PanelDetail?
     /// Punti spuntati da quando il pannello è aperto: restano in elenco, così un clic sbagliato si annulla.
     @State private var justReviewed: Set<String> = []
+    @State private var showClosed = false
     @State private var exchange: [SessionExcerpt.Line]?
 
     private static let stamp: DateFormatter = {
@@ -184,26 +170,63 @@ struct ControlPanel: View {
 
     /// Per il singolo resoconto tutti i punti; per i 7 giorni quelli aperti e quelli appena spuntati.
     private var reviewItems: [ReviewItem] {
-        if kind == .reportReview { return report?.reviewItems ?? [] }
-        return model.recentReview.filter { !model.reviewed.contains($0.key) || justReviewed.contains($0.key) }
+        if kind == .reportReview { return (report?.reviewItems ?? []).filter { model.autoClosure($0) == nil } }
+        return model.recentReview.filter { model.autoClosure($0) == nil }.filter { !model.reviewed.contains($0.key) || justReviewed.contains($0.key) }
     }
 
     @ViewBuilder private var reviewList: some View {
         if reviewItems.isEmpty { empty("Tutto rivisto. Niente in sospeso.") }
-        ForEach(reviewItems) { item in
-            let done = model.reviewed.contains(item.key)
-            HStack(alignment: .top, spacing: 4) {
-                Button { toggle(item) } label: {
-                    Image(systemName: done ? "checkmark.circle.fill" : "circle")
-                        .font(.system(size: 16)).foregroundStyle(done ? Palette.green : Palette.amber)
-                        .frame(width: 34, height: 40)
+        if kind == .review {
+            // Sette giorni di lavori: i punti si leggono compito per compito, dal più recente.
+            ForEach(ReviewGroup.make(reviewItems)) { g in
+                HStack(spacing: 8) {
+                    SectionTitle(text: g.tag, color: Palette.amber)
+                    Text("\(Self.stamp.string(from: g.date)) · \(g.items.count)").font(.system(size: 11)).foregroundStyle(Palette.muted)
                 }
-                .buttonStyle(SelectorStyle(color: Palette.green, radius: 10, lifts: false))
-                .help(done ? "Segna come ancora da rivedere" : "Segna come rivisto")
-                .accessibilityLabel(done ? "Rivisto" : "Segna come rivisto")
-                PanelRow(tag: item.tag, text: item.text, color: Palette.amber) { show(detail(for: item)) }
-                    .opacity(done ? 0.5 : 1)
+                .padding(.top, 8)
+                ForEach(g.items) { checkRow($0, grouped: true) }
             }
+        } else {
+            ForEach(reviewItems) { checkRow($0) }
+        }
+        closedByJarvis(kind == .review ? model.recentAutoClosed : (report?.reviewItems ?? []).filter { model.autoClosure($0) != nil })
+    }
+
+    private func checkRow(_ item: ReviewItem, closure: ChiusuraAutomatica? = nil, grouped: Bool = false) -> some View {
+        let done = model.reviewed.contains(item.key)
+        let color = item.kind == .approfondire ? Palette.violet : Palette.amber
+        // Nell'elenco misto le voci dell'altra categoria si riconoscono dall'etichetta.
+        let tag = kind == .review && item.kind == .approfondire ? "Da approfondire · \(item.tag)" : item.tag
+        return HStack(alignment: .top, spacing: 4) {
+            Button { toggle(item) } label: {
+                Image(systemName: done ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 16)).foregroundStyle(done ? Palette.green : color)
+                    .frame(width: 34, height: 40)
+            }
+            .buttonStyle(SelectorStyle(color: Palette.green, radius: 10, lifts: false))
+            .help(closure != nil ? "Riapri la voce" : done ? "Segna come ancora aperta" : "Segna come rivisto")
+            .accessibilityLabel(closure != nil ? "Riapri la voce" : done ? "Rivisto" : "Segna come rivisto")
+            PanelRow(tag: grouped ? nil : tag, text: item.text, color: color, note: closure?.motivo) { show(detail(for: item)) }
+                .opacity(done && closure == nil ? 0.5 : 1)
+        }
+    }
+
+    /// Voci spuntate da Jarvis a fine giro, con il motivo. Un clic sulla spunta le riapre.
+    @ViewBuilder private func closedByJarvis(_ items: [ReviewItem]) -> some View {
+        if !items.isEmpty {
+            Button { withAnimation(.easeOut(duration: 0.2)) { showClosed.toggle() } } label: {
+                HStack(spacing: 8) {
+                    SectionTitle(text: "Chiuse da Jarvis · \(items.count)", color: Palette.green)
+                    Image(systemName: showClosed ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 10, weight: .semibold)).foregroundStyle(Palette.muted)
+                    Spacer(minLength: 0)
+                }
+                .padding(.vertical, 8).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(showClosed ? "Nascondi le voci chiuse da Jarvis" : "Mostra le voci chiuse da Jarvis e il motivo")
+            .padding(.top, 8)
+            if showClosed { ForEach(items) { checkRow($0, closure: model.autoClosure($0)) } }
         }
     }
 
@@ -215,19 +238,17 @@ struct ControlPanel: View {
     }
 
     private func detail(for item: ReviewItem) -> PanelDetail {
-        let source = kind == .reportReview ? report : model.reports.first { $0.report.endedAt == item.date }?.report
+        let source = kind != .review ? report : model.reports.first { $0.report.endedAt == item.date }?.report
         return .work(report: source ?? BatchReport(startedAt: item.date, endedAt: item.date, agents: [], verification: nil),
                      agentId: item.agentId, point: item.text, review: item)
     }
 
     @ViewBuilder private var deepenList: some View {
         let items = report?.deepenItems ?? []
-        if items.isEmpty { empty("Nessun aspetto da approfondire in questo resoconto.") }
-        ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-            PanelRow(tag: item.tag, text: item.text, color: Palette.violet) {
-                if let report { show(.work(report: report, agentId: item.agentId, point: item.text, review: nil)) }
-            }
-        }
+        let open = items.filter { model.autoClosure($0) == nil }
+        if open.isEmpty { empty(items.isEmpty ? "Nessun aspetto da approfondire in questo resoconto." : "Niente più da approfondire in questo resoconto.") }
+        ForEach(open) { checkRow($0) }
+        closedByJarvis(items.filter { model.autoClosure($0) != nil })
     }
 
     private var agents: [AgentState] { (report?.agents ?? []).filter { $0.status != .cancelled } }
@@ -329,8 +350,18 @@ struct ControlPanel: View {
                 .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             if let review {
                 let done = model.reviewed.contains(review.key)
+                let closure = model.autoClosure(review)
+                if let closure {
+                    VStack(alignment: .leading, spacing: 5) {
+                        SectionTitle(text: "Chiusa da Jarvis · " + Self.stamp.string(from: closure.quando), color: Palette.green)
+                        Text(closure.motivo).font(.system(size: 13)).foregroundStyle(Palette.text)
+                        Text("Prova: " + closure.prova).font(.system(size: 12)).foregroundStyle(Palette.muted)
+                    }
+                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                }
                 Button { toggle(review) } label: {
-                    Label(done ? "Rivisto" : "Segna come rivisto", systemImage: done ? "checkmark.circle.fill" : "circle")
+                    if closure != nil { Label("Riapri la voce", systemImage: "arrow.uturn.backward") }
+                    else { Label(done ? "Rivisto" : "Segna come rivisto", systemImage: done ? "checkmark.circle.fill" : "circle") }
                 }
                 .buttonStyle(GlassButton())
             }
@@ -398,6 +429,8 @@ private struct PanelRow: View {
     let color: Color
     var chip: String? = nil
     var chipColor: Color? = nil
+    /// Motivo della chiusura automatica.
+    var note: String? = nil
     var pulses = false
     var selected = false
     let action: () -> Void
@@ -416,6 +449,10 @@ private struct PanelRow: View {
                     }
                     Text(text).font(.system(size: 12.5)).foregroundStyle(title == nil ? Palette.text : Palette.muted)
                         .multilineTextAlignment(.leading).lineLimit(2)
+                    if let note {
+                        Label(note, systemImage: "checkmark").font(.system(size: 11.5)).foregroundStyle(Palette.green)
+                            .multilineTextAlignment(.leading).lineLimit(3)
+                    }
                 }
                 Spacer(minLength: 8)
                 if let chip { Chip(text: chip, color: chipColor ?? color).fixedSize() }

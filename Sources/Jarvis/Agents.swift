@@ -318,6 +318,11 @@ final class AgentManager: ObservableObject {
     /// Esiti non ancora riferiti al coordinatore (arrivano col messaggio successivo dell'utente).
     private var unreported: [String] = []
 
+    /// Spunta a fine giro le voci aperte che risultano risolte.
+    private(set) lazy var controllo = ControlloVoci(config: config)
+
+    func controllaVoci(dopo report: BatchReport) { controllo.controlla(dopo: report, claudePath: claudePath) }
+
     init(config: JarvisConfig, workspace: String) {
         self.config = config
         self.workspace = workspace
@@ -387,6 +392,7 @@ final class AgentManager: ObservableObject {
     }
 
     func stopAll() {
+        controllo.stop()
         for run in runs.values { run.stop() }
         runs.removeAll()
         for t in timers.values { t.invalidate() }

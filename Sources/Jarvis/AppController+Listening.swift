@@ -127,6 +127,16 @@ extension AppController {
 
         if TextRules.isStandbyRequest(n) { standBy(); return }
 
+        if let r = TextRules.controlCenterRequest(n) {
+            switch r {
+            case .open: openLastReport()
+            case .maximize: ReportWindowController.setMaximized(true)
+            case .restore: if ReportWindowController.isMaximized { ReportWindowController.setMaximized(false) }
+            }
+            if !busy { refreshIdleState() }
+            return
+        }
+
         if TextRules.isStop(n) {
             speaker.stop()
             if busy { muteTurn = true; turnInterrupted = true; bridge?.interrupt() }

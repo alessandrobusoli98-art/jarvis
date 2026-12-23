@@ -71,6 +71,35 @@ final class ControlCenterWindow: NSWindow {
         }
     }
 
+    // MARK: memoria tra un'apertura e l'altra
+
+    private static let frameKey = "centroDiControllo.cornice"
+    private static let previousKey = "centroDiControllo.cornicePrecedente"
+
+    /// Salva posizione, misura e (se ingrandita) la cornice a cui tornare.
+    func rememberFrame(in store: UserDefaults = .standard) {
+        store.set(NSStringFromRect(frame), forKey: Self.frameKey)
+        if isMaximized, let back = frameBeforeMaximize { store.set(NSStringFromRect(back), forKey: Self.previousKey) }
+        else { store.removeObject(forKey: Self.previousKey) }
+    }
+
+    /// Rimette la finestra dov'era. False se non c'è nulla di salvato o se quello schermo non è più collegato.
+    func restoreFrame(from store: UserDefaults = .standard, screens: [NSRect] = NSScreen.screens.map(\.visibleFrame)) -> Bool {
+        guard let s = store.string(forKey: Self.frameKey),
+              let f = Self.usableFrame(NSRectFromString(s), minSize: minSize, screens: screens) else { return false }
+        setFrame(f, display: false)
+        if let p = store.string(forKey: Self.previousKey) { frameBeforeMaximize = NSRectFromString(p) }
+        return true
+    }
+
+    /// La cornice salvata, riportata dentro lo schermo che ne contiene la parte più grande.
+    static func usableFrame(_ f: NSRect, minSize: NSSize, screens: [NSRect]) -> NSRect? {
+        func area(_ s: NSRect) -> CGFloat { let i = s.intersection(f); return i.isNull ? 0 : i.width * i.height }
+        guard f.width > 0, f.height > 0, let s = screens.max(by: { area($0) < area($1) }), area(s) > 0 else { return nil }
+        let w = min(max(f.width, minSize.width), s.width), h = min(max(f.height, minSize.height), s.height)
+        return NSRect(x: min(max(f.minX, s.minX), s.maxX - w), y: min(max(f.minY, s.minY), s.maxY - h), width: w, height: h)
+    }
+
     // Ogni richiesta di zoom o di tutto schermo (menu, AppleScript, gesti di sistema) porta
     // allo stesso ingrandimento sulla Scrivania corrente.
     override func zoom(_ sender: Any?) { toggleMaximize(sender) }
@@ -111,11 +140,22 @@ final class ControlCenterWindow: NSWindow {
         return true
     }
 
+    /// Bordo da cui si ridimensiona la finestra: resta a macOS.
+    func isResizeEdge(_ point: NSPoint) -> Bool {
+        point.y > frame.height - 5 || point.x < 5 || point.x > frame.width - 5
+    }
+
     override func sendEvent(_ event: NSEvent) {
         // Doppio clic sulla fascia del titolo: ingrandisce o ripristina, a prescindere
         // dall'azione scelta in Impostazioni di Sistema.
         if event.type == .leftMouseDown, event.clickCount == 2, isInTitlebarStrip(event.locationInWindow) {
             toggleMaximize(self)
+            return
+        }
+        // Clic singolo nella stessa fascia: trascina la finestra. Il contenuto scorre sotto la barra trasparente e, senza
+        // questo, un pulsante finito lì sotto riceverebbe il primo clic del doppio clic (provato il 22/12 con hitTest).
+        if event.type == .leftMouseDown, isInTitlebarStrip(event.locationInWindow), !isResizeEdge(event.locationInWindow) {
+            performDrag(with: event)
             return
         }
         super.sendEvent(event)

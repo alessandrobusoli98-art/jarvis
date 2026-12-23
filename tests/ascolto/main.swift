@@ -97,7 +97,7 @@ func run(_ sc: Scenario, dir: URL, whisper: Whisper?, tail: String) -> [String] 
 
 let dir = URL(fileURLWithPath: CommandLine.arguments[1])
 let tail = "Quale scheda, Signore: ne apro una nuova, chiudo quella attuale o passo a un'altra?"
-let attese = ["nuova scheda", "apri il sito di raise your audience e controlla il banner dei cookie"]
+let attese = ["nuova scheda", "apri il sito di radici verdi e controlla il banner dei cookie"]
 
 var whisper: Whisper?
 if let w = Whisper(modelPath: "~/.jarvis/modelli/ggml-large-v3-turbo-q5_0.bin", vocabulary: Listener.vocabulary) {
@@ -124,7 +124,7 @@ check(completo.count == 2, "con Whisper: due frasi distinte, nessuna duplicata (
 if completo.count == 2 {
     let w = TextRules.words(completo[1]).joined(separator: " ")
     // "cookie" la voce Alice lo legge all'italiana ("co-o-kie"): qui conta il nome inglese.
-    check(w.contains("raise your audience") && w.contains("banner"), "seconda frase trascritta bene: «\(completo[1])»")
+    check(w.contains("radici verdi") && w.contains("banner"), "seconda frase trascritta bene: «\(completo[1])»")
 }
 whisper?.stop()
 RunLoop.main.run(until: Date().addingTimeInterval(0.3))

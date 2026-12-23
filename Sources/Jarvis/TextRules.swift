@@ -44,7 +44,11 @@ enum TextRules {
         // Nome spezzato in due parole dal riconoscimento ("Jar vis", "Giar vis"): vale la seconda come fine del nome.
         var name: Int?
         if v + 2 < words.count, !isNameCall(words[v + 1].norm), nameVariants.contains(words[v + 1].norm + words[v + 2].norm) { name = v + 2 }
-        if name == nil { name = (lo...hi).last(where: { isJarvisWord(words[$0].norm) || wakeOnlyNames.contains(words[$0].norm) }) }
+        if name == nil { name = (lo...hi).last(where: { isJarvisWord(words[$0].norm) }) }
+        // Parole vere (Travis, service…): solo subito dopo "sveglia" e con "sveglia" in testa. A metà di un discorso o
+        // in TV ("la sveglia del service") non sono un richiamo.
+        if name == nil, v + 1 < words.count, wakeOnlyNames.contains(words[v + 1].norm),
+           words[..<v].allSatisfy({ ["ok", "okay", "ehi", "hey", "allora", "e"].contains($0.norm) }) { name = v + 1 }
         guard let name else { return nil }
         let rest = text[words[max(name, v)].end...]
         return String(rest.drop(while: { !$0.isLetter && !$0.isNumber })).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -56,9 +60,12 @@ enum TextRules {
         ["svegli", "zvegli", "svigli", "zvigli", "sviegli", "zviegli", "sbegli", "zbegli", "svelli", "zvelli"].contains { w.hasPrefix($0) }
     }
 
+    /// Inizi di parole italiane che contengono "ervi" o "arvi" (servizio, nervi, cervi, osservi, parvi…).
+    private static let paroleVere = ["serv", "nerv", "cerv", "osserv", "riserv", "conserv", "preserv", "interv", "parv", "larv"]
+
     static func isJarvisWord(_ w: String) -> Bool {
         nameVariants.contains(w)
-            || (w.count >= 5 && (w.contains("arvi") || w.contains("ervi")))
+            || (w.count >= 5 && (w.contains("arvi") || w.contains("ervi")) && !paroleVere.contains { w.hasPrefix($0) })
             || shortNames.contains(w) || wakeOnlyShortNames.contains(w)
     }
 
@@ -90,6 +97,23 @@ enum TextRules {
         let core = n.split(separator: " ").map(String.init).filter { !courtesy.contains($0) }.joined(separator: " ")
         return ["dormi", "vai a dormire", "torna a dormire", "riposo", "a riposo", "torna a riposo", "vai a riposo",
                 "a dopo", "basta cosi", "puoi andare", "va basta"].contains(core)
+    }
+
+    enum ControlCenterRequest: Equatable { case open, maximize, restore }
+
+    /// "Apri / ingrandisci / rimpicciolisci il centro di controllo". Vale solo se la frase è il comando stesso:
+    /// "apri il centro di controllo e dimmi…" resta una richiesta per Claude.
+    static func controlCenterRequest(_ n: String) -> ControlCenterRequest? {
+        let filler: Set<String> = ["jarvis", "ok", "okay", "ehi", "hey", "allora", "grazie", "adesso", "ora", "per", "favore",
+                                   "piacere", "il", "lo", "la", "del", "finestra", "a", "tutto", "schermo", "mi", "puoi"]
+        let words = unifyName(n).split(separator: " ").map(String.init).filter { !filler.contains($0) }
+        guard words.count == 4, words.suffix(3) == ["centro", "di", "controllo"] else { return nil }
+        switch words[0] {
+        case "apri", "aprimi", "mostra", "mostrami": return n.contains("tutto schermo") ? .maximize : .open
+        case "ingrandisci", "massimizza": return .maximize
+        case "rimpicciolisci", "riduci", "ripristina": return .restore
+        default: return nil
+        }
     }
 
     /// "Vai in stand-by", "No Jarvis, standby", "J stand by"…: stesso effetto di ⌥⌘J (a riposo).
@@ -177,6 +201,17 @@ enum TextRules {
         var common = 0
         for x in w where (pool[x] ?? 0) > 0 { common += 1; pool[x]! -= 1 }
         return a.count < 3 || Double(common) / Double(max(a.count, w.count)) >= 0.34
+    }
+
+    /// Apple ha capito il richiamo e Whisper no: si tengono il richiamo di Apple e la richiesta di Whisper, più precisa
+    /// («Sveglia Jarvis, apri cloud code» + «Zvillagy Jarvis, apri Claude Code»). Il taglio è sul nome, che deve
+    /// esserci anche in Whisper; nil se manca o se le due richieste non si somigliano.
+    static func mergeWake(apple: String, whisper: String) -> String? {
+        guard let request = wakeCommand(apple, atStart: true), !request.isEmpty, wakeCommand(whisper) == nil,
+              let name = words(whisper).prefix(4).firstIndex(where: isNameCall) else { return nil }
+        let rest = dropLeadingWords(whisper, name + 1)
+        guard !rest.isEmpty, words(request).count >= 2, preferWhisper(apple: request, whisper: rest) else { return nil }
+        return "Sveglia Jarvis, " + rest
     }
 
     /// Una parola di stop, oppure tre parole estranee tra le ultime cinque.
@@ -424,20 +459,39 @@ enum TextRules {
         (#"\b(?:v|vi|via|ve|vs)\s*(?:e\s+)?(?:sud|sea|es|esse|s)?\s*s?code\b"#, "VS Code"),
         // "cloud code", "cload code", "clod code" → Claude Code
         (#"\b(?:cloud|cload|clod|clode|claud|clau)\s+code\b"#, "Claude Code"),
-        // "Raia", "Raya" → RYA (Raise Your Audience)
-        (#"\b(?:raia|raya|rya)\b"#, "RYA"),
-        // "Rai Radio audience", "Rain Audience" → Raise Your Audience
-        (#"\b(?:(?:raise|rais|rain|reis|reise)\s+(?:(?:your|you|ior|iour|radio)\s+)?|rai\s+(?:your|you|ior|iour|radio)\s+)audience\b"#, "Raise Your Audience"),
-        // "TC io", "T C io", "TCI O", "ti ci io" → TCIO
-        (#"\b(?:t\s*c\s*i\s*o|t\s*c\s+io|ti\s+ci\s+io|tci\s+o)\b"#, "TCIO"),
         // "Comit", "comitta" → commit
         (#"\bcomit(?=\b|ta|tare|tato|to)"#, "commit"),
         // "Highfield", "Ibfield" → Higgsfield
         (#"\b(?:high|ib|hig|higs|hicks|ix)\s*field\b"#, "Higgsfield"),
     ]
 
-    /// "cartella … TCO / Ticino io": vale TCIO solo se si parla di una cartella.
-    private static let folderTCIO = #"\b(?:tco|ticino,?\s+io)\b"#
+    /// Correzione dei nomi propri dell'utente (clienti, progetti, cartelle). Con `condizione` vale solo se la frase la contiene.
+    struct Correzione: Equatable { let condizione: String?; let modello: String; let testo: String }
+
+    /// Stanno fuori dal repository, in ~/.jarvis/correzioni.txt; si leggono all'avvio.
+    static var personali: [Correzione] = {
+        let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".jarvis/correzioni.txt")
+        return leggiCorrezioni((try? String(contentsOf: url, encoding: .utf8)) ?? "")
+    }()
+
+    /// Una per riga: `espressione => testo`, oppure `se condizione :: espressione => testo`; # per i commenti.
+    /// Le righe con un'espressione regolare non valida si saltano.
+    static func leggiCorrezioni(_ file: String) -> [Correzione] {
+        func valida(_ e: String) -> Bool { !e.isEmpty && (try? NSRegularExpression(pattern: e)) != nil }
+        return file.split(whereSeparator: \.isNewline).compactMap { riga in
+            let r = riga.trimmingCharacters(in: .whitespaces)
+            guard !r.hasPrefix("#"), let freccia = r.range(of: " => ", options: .backwards) else { return nil }
+            var modello = String(r[..<freccia.lowerBound]).trimmingCharacters(in: .whitespaces)
+            let testo = String(r[freccia.upperBound...]).trimmingCharacters(in: .whitespaces)
+            var condizione: String?
+            if modello.hasPrefix("se "), let sep = modello.range(of: " :: ") {
+                condizione = String(modello[modello.index(modello.startIndex, offsetBy: 3)..<sep.lowerBound])
+                modello = String(modello[sep.upperBound...]).trimmingCharacters(in: .whitespaces)
+            }
+            guard valida(modello), !testo.isEmpty, condizione.map(valida) ?? true else { return nil }
+            return Correzione(condizione: condizione, modello: modello, testo: testo)
+        }
+    }
 
     static func fixTranscript(_ text: String) -> String {
         guard !text.isEmpty else { return text }
@@ -445,8 +499,9 @@ enum TextRules {
         for c in corrections {
             s = s.replacingOccurrences(of: c.pattern, with: c.replacement, options: [.regularExpression, .caseInsensitive])
         }
-        if s.range(of: #"\bcartell[ae]\b"#, options: [.regularExpression, .caseInsensitive]) != nil {
-            s = s.replacingOccurrences(of: folderTCIO, with: "TCIO", options: [.regularExpression, .caseInsensitive])
+        for c in personali {
+            if let cond = c.condizione, s.range(of: cond, options: [.regularExpression, .caseInsensitive]) == nil { continue }
+            s = s.replacingOccurrences(of: c.modello, with: c.testo, options: [.regularExpression, .caseInsensitive])
         }
         return s
     }

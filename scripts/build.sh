@@ -4,6 +4,16 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$(pwd)"
 
+# Un agente di Jarvis è figlio di Jarvis: installare da lì chiuderebbe l'app e, con lei, gli agenti al lavoro.
+PADRE=$PPID
+while [ "${PADRE:-0}" -gt 1 ]; do
+  if [[ "$(ps -o comm= -p $PADRE)" == */Jarvis.app/Contents/MacOS/Jarvis ]]; then
+    echo "build.sh fermato: è partito da dentro Jarvis. Eseguilo dal Terminale, ad agenti fermi." >&2
+    exit 1
+  fi
+  PADRE=$(ps -o ppid= -p $PADRE | tr -d ' ')
+done
+
 # Icona (una volta sola)
 if [ ! -f build/AppIcon.icns ]; then
   mkdir -p build/AppIcon.iconset
@@ -22,10 +32,10 @@ APP=build/dd/Build/Products/Release/Jarvis.app
 codesign --verify --deep --strict "$APP"
 
 # Chiude un'eventuale istanza aperta (saluta e chiude la sessione di Claude).
-if pgrep -f "Jarvis.app/Contents/MacOS/Jarvis" >/dev/null; then
+if pgrep -a -f "Jarvis.app/Contents/MacOS/Jarvis" >/dev/null; then
   open "jarvis://disattiva" || true
-  for i in {1..20}; do pgrep -f "Jarvis.app/Contents/MacOS/Jarvis" >/dev/null || break; sleep 0.5; done
-  pkill -f "Jarvis.app/Contents/MacOS/Jarvis" 2>/dev/null || true
+  for i in {1..20}; do pgrep -a -f "Jarvis.app/Contents/MacOS/Jarvis" >/dev/null || break; sleep 0.5; done
+  pkill -a -f "Jarvis.app/Contents/MacOS/Jarvis" 2>/dev/null || true
 fi
 
 LSREG=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister

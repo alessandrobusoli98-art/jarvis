@@ -48,7 +48,14 @@ check(TextRules.wakeCommand("Sveglia Javis") == "", "sveglia Javis")
 check(TextRules.wakeCommand("sveglia Ja") == "", "sveglia Ja (nome troncato)")
 check(TextRules.wakeCommand("Sveglia Travis") == "", "sveglia Travis")
 check(TextRules.wakeCommand("Sveglia Jar vis, che ore sono") == "che ore sono", "nome spezzato in due parole")
+check(TextRules.wakeCommand("Ehi, sveglia Travis, apri Safari") == "apri Safari", "sveglia Travis con richiesta")
+check(TextRules.wakeCommand("Sveglia service") == "", "sveglia service")
+check(TextRules.wakeCommand("Sveglia Giarvino") == "" && TextRules.wakeCommand("Sveglia Jervisi") == "", "forme vicine al nome")
 check(TextRules.wakeCommand("ho parlato con Travis ieri") == nil, "Travis senza sveglia")
+// Parole vere al posto del nome: a metà di un discorso (TV) non svegliano.
+for f in ["ho messo la sveglia Davis", "la sveglia del service è rotta", "la sveglia del servizio in camera", "sveglia i nervi", "Travis si sveglia alle sette", "Sveglia presto con Travis"] {
+    check(TextRules.wakeCommand(f) == nil, "falso risveglio: \(f)")
+}
 check(!TextRules.preferWhisper(apple: "Sveglia, J", whisper: "Zvillagy"), "richiamo: Apple batte l'invenzione di Whisper")
 check(!TextRules.preferWhisper(apple: "Sveglia Jarvis", whisper: "Zviede Jarvis"), "richiamo: Apple batte Zviede Jarvis")
 check(TextRules.preferWhisper(apple: "Sveglia", whisper: "Sveglia Jarvis"), "richiamo capito solo da Whisper: vale Whisper")
@@ -199,19 +206,30 @@ for f in ["Fallo adesso", "Guarda tutto", "Tutto a posto", "Lo schiaccianoci", "
 }
 check(TextRules.silenceWait(for: "No aspetta", base: base, expectingAnswer: true) == 0.8, "no aspetta a una domanda: risposta")
 
-// Correzioni della trascrizione (errori veri del registro)
+// Correzioni della trascrizione. Quelle personali stanno in ~/.jarvis/correzioni.txt: qui un elenco di prova.
+TextRules.personali = TextRules.leggiCorrezioni(#"""
+# commento
+\bacmi\b => ACME
+\brai?d?\w*\s+(?:radio\s+)?verdi\b => Radici Verdi
+\bab\s+co\b => ABCO
+se \bcartell[ae]\b :: \b(?:abo|abaco)\b => ABCO
+([ => rotta
+riga senza freccia
+"""#)
+check(TextRules.personali.count == 4, "correzioni personali: righe non valide saltate (\(TextRules.personali.count))")
+check(TextRules.fixTranscript("l'abaco dei bambini") == "l'abaco dei bambini", "correzione condizionata: senza cartella resta")
 let fixes: [(String, String)] = [
     ("Apri il progetto, sono anatomia umana 3D in V sud code", "Apri il progetto, sono anatomia umana 3D in VS Code"),
     ("perché spostiamo il lavoro in via Sea code", "perché spostiamo il lavoro in VS Code"),
     ("nella barra di testo in via code della finestra", "nella barra di testo in VS Code della finestra"),
     ("Apri il progetto anatomia 3D in via e scode", "Apri il progetto anatomia 3D in VS Code"),
     ("Apri cloud code nel terminale", "Apri Claude Code nel terminale"),
-    ("Apri il piano social di Raia", "Apri il piano social di RYA"),
-    ("Aggiorna il sito di Rai Radio audience", "Aggiorna il sito di Raise Your Audience"),
-    ("Aggiorna il sito di Rain Audience", "Aggiorna il sito di Raise Your Audience"),
-    ("mi apri gli appunti nella cartella TC io sul desktop", "mi apri gli appunti nella cartella TCIO sul desktop"),
-    ("sulla scrivania c'è una cartella che si chiama TCO", "sulla scrivania c'è una cartella che si chiama TCIO"),
-    ("Aprimi gli appunti nella cartella Ticino, io sulla scrivania", "Aprimi gli appunti nella cartella TCIO sulla scrivania"),
+    ("Apri il piano social di Acmi", "Apri il piano social di ACME"),
+    ("Aggiorna il sito di Rai Radio verdi", "Aggiorna il sito di Radici Verdi"),
+    ("Aggiorna il sito di Radice verdi", "Aggiorna il sito di Radici Verdi"),
+    ("mi apri gli appunti nella cartella AB co sul desktop", "mi apri gli appunti nella cartella ABCO sul desktop"),
+    ("sulla scrivania c'è una cartella che si chiama ABO", "sulla scrivania c'è una cartella che si chiama ABCO"),
+    ("Aprimi gli appunti nella cartella abaco, sulla scrivania", "Aprimi gli appunti nella cartella ABCO, sulla scrivania"),
     ("Esegui il Comit", "Esegui il commit"),
     ("Usa Highfield per generare il video", "Usa Higgsfield per generare il video"),
 ]
@@ -349,6 +367,43 @@ _ = riaperto.update(mic: [7], output: [], now: al(0))
 _ = riaperto.update(mic: [7], output: [], now: al(300))
 _ = riaperto.update(mic: [], output: [], now: al(310))
 check(riaperto.update(mic: [7], output: [], now: al(320)).calls == [7], "microfono chiuso e riaperto: si ricomincia")
+
+// Ascolto fermo (22/12): la sentinella rimette in moto microfono e controllo sulle altre app.
+var guardia = RegolaSentinella()
+check(guardia.valuta(audio: 0.1, controllo: 0.4, now: al(0)).isEmpty, "tutto in moto: nessuna azione")
+check(guardia.valuta(audio: 0.1, controllo: 6, now: al(5)).isEmpty, "un ritardo solo non basta")
+check(guardia.valuta(audio: 0.1, controllo: 11, now: al(10)) == [.riavviaControlloAudio], "timer morto: riavviato in circa 10 s")
+check(guardia.valuta(audio: 0.1, controllo: 0.2, now: al(15)).isEmpty, "dopo il riavvio: a posto")
+check(guardia.valuta(audio: 9, controllo: nil, now: al(20)).isEmpty, "modalità musica disattivata: nil non è un guasto")
+check(guardia.valuta(audio: 14, controllo: nil, now: al(25)) == [.riavviaMicrofono], "microfono muto: riavviato")
+var assente = RegolaSentinella()
+var riavvii: [Double] = []
+for s in stride(from: 0.0, to: 300, by: 5) where assente.valuta(audio: 10, controllo: 0, now: al(s)) == [.riavviaMicrofono] { riavvii.append(s) }
+check(riavvii.prefix(3) == [5, 15, 25] && riavvii.count <= 8, "microfono assente: tre tentativi, poi uno al minuto (\(riavvii))")
+var intermittente = RegolaSentinella()
+var tentativi: [Double] = []
+// Il riavvio azzera il contatore dei secondi, ma l'audio non torna mai davvero.
+var ultimoAvvio = 0.0
+for s in stride(from: 5.0, to: 200, by: 5) where !intermittente.valuta(audio: s - ultimoAvvio, controllo: 0, now: al(s)).isEmpty { ultimoAvvio = s; tentativi.append(s) }
+check(tentativi.count <= 6, "avvii riusciti senza audio: anche qui si dirada (\(tentativi))")
+check(RegolaAscoltoMusica.riapre(sveglio: false, attendeConferma: true, haChiesto: true, secondiDallAscolto: 900), "conferma a riposo: il microfono si apre")
+check(!RegolaAscoltoMusica.riapre(sveglio: false, attendeConferma: false, haChiesto: true, secondiDallAscolto: 5), "a riposo senza conferma resta chiuso")
+check(RegolaAscoltoMusica.riapre(sveglio: true, attendeConferma: false, haChiesto: true, secondiDallAscolto: 5), "domanda in conversazione: si riapre")
+check(!RegolaAscoltoMusica.chiudeSenzaParole(secondi: 20, attendeConferma: true), "la conferma resta aperta oltre 8 s")
+check(RegolaAscoltoMusica.chiudeSenzaParole(secondi: 8.5, attendeConferma: false), "senza parole si chiude")
+
+// Richiamo capito solo da Apple, richiesta presa da Whisper
+check(TextRules.mergeWake(apple: "Sveglia Jarvis apri cloud code", whisper: "Zvillagy Jarvis, apri Claude Code.") == "Sveglia Jarvis, Apri Claude Code.", "richiamo di Apple, richiesta di Whisper")
+check(TextRules.mergeWake(apple: "Sveglia Jarvis apri cloud code", whisper: "Zvillagy, apri Claude Code.") == nil, "Whisper senza nome: resta Apple")
+check(TextRules.mergeWake(apple: "Sveglia Jarvis", whisper: "Zviede Jarvis") == nil, "solo richiamo: resta Apple")
+check(TextRules.mergeWake(apple: "Sveglia Jarvis che tempo fa domani", whisper: "Zvillagy Jarvis, grazie a tutti") == nil, "richieste diverse: resta Apple")
+// Centro di controllo a voce
+check(TextRules.controlCenterRequest(TextRules.normalize("Jarvis, ingrandisci il centro di controllo")) == .maximize, "ingrandisci")
+check(TextRules.controlCenterRequest(TextRules.normalize("Apri il centro di controllo")) == .open, "apri")
+check(TextRules.controlCenterRequest(TextRules.normalize("Apri il centro di controllo a tutto schermo")) == .maximize, "apri a tutto schermo")
+check(TextRules.controlCenterRequest(TextRules.normalize("Rimpicciolisci il centro di controllo, grazie")) == .restore, "rimpicciolisci")
+check(TextRules.controlCenterRequest(TextRules.normalize("Apri il centro di controllo e leggimi i punti")) == nil, "richiesta composta: a Claude")
+check(TextRules.controlCenterRequest(TextRules.normalize("Ingrandisci la pagina")) == nil, "altro ingrandimento")
 
 if failed > 0 { exit(1) }
 print("Swift: tutte le prove superate")
